@@ -3,6 +3,8 @@
 pub mod appicon;
 pub mod brightness;
 pub mod calendar;
+// claude-integration: the watcher of Claude Code's session files, this fork's addition (docs/claude-integration.md).
+pub mod claude;
 pub mod clipboard;
 pub mod devices;
 pub mod cover;
@@ -67,6 +69,11 @@ pub enum Event {
         has_feeds: bool,
         occurrences: Vec<CalOccurrence>,
     },
+    /// claude-integration: Claude Code's sessions, and those among them that have just come to need the user.
+    Claude {
+        sessions: Vec<island_core::claude::Session>,
+        alerts: Vec<island_core::claude::Session>,
+    },
     /// Windows refused (or allowed) reading notifications.
     ToastAccess(bool),
     /// A website's own icon, fetched after its notification was already shown.
@@ -108,6 +115,8 @@ pub fn kept(ev: &Event) -> Option<Event> {
         // without the flag that shows the volume overlay
         Event::Volume { level, muted, .. } => Some(Event::Volume { level: *level, muted: *muted, external: false }),
         Event::Mic { state, .. } => Some(Event::Mic { state: state.clone(), notice: None }),
+        // claude-integration: a later view gets the sessions, not the news about them a second time
+        Event::Claude { sessions, .. } => Some(Event::Claude { sessions: sessions.clone(), alerts: Vec::new() }),
         Event::SysInfo(_)
         | Event::LockKeys(_)
         | Event::Calendar { .. }
