@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
+use island_core::claude::hook::Answer;
 use island_core::claude::{self, Session, Switches};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
@@ -32,6 +33,15 @@ const POLL: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(30);
 /// A hook's temporary file lives for milliseconds; one this old was left behind by a hook that was killed.
 const STALE_TMP_SECS: u64 = 60;
+
+/// The user's answer to a permission request, for the hook that waits for it. False when it could not be written.
+pub fn answer(ask: &str, answer: Answer) -> bool {
+    let Some(answers) = answers_dir() else { return false };
+    // The id comes out of a session's file; `island_core::claude::parse` lets through only what can name a file.
+    // Renamed into place, as a hook does it: the hook that waits never reads half an answer.
+    let (tmp, path) = (answers.join(format!("{ask}.tmp")), answers.join(format!("{ask}.json")));
+    std::fs::write(&tmp, claude::hook::answer_file(ask, answer)).is_ok() && std::fs::rename(&tmp, &path).is_ok()
+}
 
 /// Where the hooks write: `claude` in the island's data folder, so it follows a portable copy. A hook writes only while
 /// the folder is there and only this program makes it, so without this build nothing is written anywhere.

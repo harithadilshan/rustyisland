@@ -18,6 +18,9 @@ use island_core::state::{Mode, Tab};
 use super::IslandView;
 use crate::win::{self, Event};
 
+mod ring;
+mod tab;
+
 /// Marks a notification in the feed as a session's, in the place of an app's id; the session's id follows it.
 const SOURCE: &str = "rustyisland.claude:";
 
