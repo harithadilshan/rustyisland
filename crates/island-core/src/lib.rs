@@ -5,6 +5,8 @@
 
 pub mod bus;
 pub mod calendar;
+// claude-integration: Claude Code's sessions, this fork's addition (docs/claude-integration.md).
+pub mod claude;
 pub mod clipboard;
 pub mod clock;
 pub mod color;
