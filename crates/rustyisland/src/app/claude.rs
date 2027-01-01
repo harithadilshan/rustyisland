@@ -18,6 +18,7 @@ use island_core::state::{Mode, Tab};
 use super::IslandView;
 use crate::win::{self, Event};
 
+mod art;
 mod ring;
 mod tab;
 mod toast;
@@ -47,6 +48,7 @@ pub(super) fn with_tab(tabs: &mut Vec<Tab>) {
         let _ = std::thread::Builder::new().name("ri-claude-icons".into()).spawn(|| {
             win::init_com();
             ring::load_host_icons();
+            art::load();
         });
     });
     if win::claude::switches().sessions {
@@ -298,7 +300,7 @@ impl IslandView {
             .flex_row()
             .items_center()
             .gap(px(6.0 * k))
-            .child(ring::ring(s.state, false, 18.0 * k, 1.6 * k, p.chip_off_bg, moving, ring::mark(10.0 * k, ring::CLAY).into_any_element()))
+            .child(ring::ring(s.state, false, 18.0 * k, 1.6 * k, p.chip_off_bg, moving, art::inside(s.state, 13.0 * k, 10.0 * k, moving)))
             .child(self.scroll_text("claude-mini".into(), says.into(), 11.5, false, p.text, &self.active_font(), true, true, true, window, cx))
             .children(beside);
         Some(div().size_full().opacity(alpha).child(row).into_any_element())

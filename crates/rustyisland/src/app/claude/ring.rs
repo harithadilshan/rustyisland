@@ -103,7 +103,7 @@ thread_local! {
     static IMAGES: RefCell<HashMap<usize, Arc<RenderImage>>> = RefCell::new(HashMap::new());
 }
 
-fn image(raw: &Arc<Raw>) -> Option<Arc<RenderImage>> {
+pub(super) fn image(raw: &Arc<Raw>) -> Option<Arc<RenderImage>> {
     IMAGES.with(|images| {
         let mut images = images.borrow_mut();
         let key = Arc::as_ptr(raw) as usize;
