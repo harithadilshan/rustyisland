@@ -58,7 +58,7 @@ pub(super) fn height(sessions: &[Session], unix: u64) -> f32 {
 }
 
 /// A time as a stopwatch shows it: "0:42", "12:05", "1:02:33".
-fn clock(secs: u64) -> String {
+pub(super) fn clock(secs: u64) -> String {
     let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
     if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
@@ -359,17 +359,21 @@ impl IslandView {
         }
     }
 
-    /// Keeps the tab drawn anew while something in it moves: a ring that turns or breathes, a time that counts.
-    /// Fifteen pictures a second are enough for a ring; with "Reduce motion" the rings stand still and only the
-    /// times count, once a second. Nothing is asked for while the tab is not on show.
+    /// Keeps the island drawn anew while something of the fork's moves on it: a ring that turns or breathes, a time
+    /// that counts; in the tab and on the closed island. Fifteen pictures a second are enough for a ring; with "Reduce
+    /// motion" the rings stand still and only the times count, once a second. Nothing is asked for while none of it is
+    /// on show.
     pub(in crate::app) fn claude_keep_moving(&mut self, cx: &mut Context<Self>) {
         /// A wake-up is on its way: one is enough, however often the view is drawn meanwhile.
         static ON_ITS_WAY: AtomicBool = AtomicBool::new(false);
-        if self.island.mode() != Mode::Open || self.island.tab() != Tab::Claude {
-            return;
-        }
-        let unix = win::unix_now();
-        let moves = super::shown().iter().any(|s| !s.faded(unix) && (s.state == State::Working || s.state.waiting()));
+        let moves = match self.island.mode() {
+            Mode::Open => {
+                let unix = win::unix_now();
+                self.island.tab() == Tab::Claude && super::shown().iter().any(|s| !s.faded(unix) && (s.state == State::Working || s.state.waiting()))
+            }
+            Mode::Peek => false,
+            Mode::Closed => self.claude_mini_shown(),
+        };
         if !moves || ON_ITS_WAY.swap(true, Ordering::Relaxed) {
             return;
         }
