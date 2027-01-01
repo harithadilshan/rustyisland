@@ -317,7 +317,7 @@ sleep 2.2
 ev "$(stop)"
 ev "$(prompt "$notice")"
 expect "after a real prompt: that one stays" '.state + ": " + .detail' 'working: run the build'
-expect "and the turn's clock starts anew" '.elapsed | (. == 0 or . == 1) | tostring' true
+expect "and the time still counts from it" '.elapsed | (. >= 2 and . < 30) | tostring' true
 expect "with no tool" '(has("tool") or has("target")) | tostring' false
 ev "$(asks Bash '{"command":"ls"}')"
 ev "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"tool_response\":{}}"
@@ -332,6 +332,25 @@ for own in 'Fix <b>this</b>' '<3 it' '<Task> do it'; do
 done
 ev "$(prompt 'look at this\n<task-notification>')"
 expect "a tag on a later line is the user's too" .detail 'look at this'
+message='<agent-message from=\"ade94eb40d061a313\">\nThe search is done.\n</agent-message>'
+ev "$(prompt 'find it')"
+sleep 2.2
+ev "$(prompt "$message")"
+expect "an agent's message in the middle of a turn: line and time stay" '.detail + " " + (.elapsed | (. >= 2 and . < 30) | tostring)' 'find it true'
+act "{$(base),\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/a\"}}"
+expect "and for the tool that starts next" '.tool + " " + (.elapsed | (. >= 2 and . < 30) | tostring)' 'Read true'
+ev "$(prompt 'and now this')"
+expect "the user's next prompt starts the time anew" '.detail + " " + (.elapsed | (. == 0 or . == 1) | tostring)' 'and now this true'
+ev "$(prompt '<a-b c=\"1\" d-e=\"x > y\" >\nnote')"
+expect "a tag with more than one attribute" .detail 'and now this'
+ev "{$(base),\"hook_event_name\":\"Interrupt\",\"source\":\"user\"}"
+sleep 2.2
+ev "$(prompt "$message")"
+expect "after Interrupt a message is counted by itself" '.elapsed | (. == 0 or . == 1) | tostring' true
+for own in '<3 and x > y' '<a b > c' '<a x=\"1\"y=\"2\"> c' '<a x=\"1> c' '<pasted_content id=\"1\">' '<ide_selection>'; do
+    ev "$(prompt "$own")"
+    expect "the user's own: $own" .detail "$(printf '%s' "$own" | tr -d '\\')"
+done
 
 echo "== the hook: how full the context is"
 transcript=$work/transcript.jsonl
@@ -407,6 +426,7 @@ ask_end "nobody acknowledges" ''
 ms=$((($(date +%s%N) - t0) / 1000000))
 ok "$([ $ms -ge 1900 ] && [ $ms -lt 4500 ] && echo yes)" "after about two seconds: $ms ms"
 expect "the offer is taken out" '.state + " " + .target + " " + ((has("ask") or has("ask_wait")) | tostring)' 'waiting_permission make all false'
+expect "and the time is not set back by the wait" '.elapsed | (. >= 2 and . < 30) | tostring' true
 
 for entry in claude-vscode claude-desktop sdk-py; do
     ev "$(prompt 'ask me')"
