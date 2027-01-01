@@ -23,7 +23,7 @@ where the new code has to be hooked in.
 | Session list in the Notifications tab; a click goes to the session's editor window | done |
 | Hook for Claude Code in WSL, with its installer | done |
 | Hook for Claude Code on Windows | not built, see "Claude Code on Windows" |
-| Switches in Settings | not yet |
+| Two switches in the island's Settings tab | done |
 
 ## What you see
 
@@ -33,8 +33,8 @@ command, the question, the start of the answer). A click on the card goes to the
 the list does.
 
 These peeks follow the island's rules for notifications. Windows' Do Not Disturb, an app in full screen, a running focus
-session and "Popups off" hold the peek back, and an island that is open at that moment does not peek either. What was
-already waiting when the island started is not announced again.
+session and "Popups off" in the Notifications tab hold the peek back, and an island that is open at that moment does not
+peek either. What was already waiting when the island started is not announced again.
 
 **A line in the closed island** for as long as a session waits for you: "*project* needs permission" or "*project* has
 a question", with "+2" behind it when two more wait. It names the session that has waited longest, and it stays until
@@ -65,13 +65,57 @@ four upstream files (the list of tabs and its tests, the tab's key in the settin
 places), and those are the places that change when upstream adds a tab. The price: with the Notifications tab hidden
 in Settings, the list is hidden too.
 
+## The switches
+
+The island's Settings tab has two switches at the right end of the "Tabs" row, both on at first:
+
+- **Claude.** Off, the island shows nothing of Claude Code: no peek, no line in the closed island, no list. The state
+  files are still read and the expired ones deleted, so the list is there again the moment it is switched back on.
+- **Popups.** Off, a session that starts to wait or finishes opens no peek and makes no sound. The line in the closed
+  island and the list stay, and the session's row still gets its dot. With "Claude" off this switch has nothing to act
+  on and is shown dimmed. It is about the sessions only: the "Popups" switch in the Notifications tab is upstream's
+  and holds back the peek of every notification, a session's too.
+
+They stand in that row, and not in one of their own, because the Settings page has no line to spare: it fills the open
+island, which is as tall as upstream lets it get, and one more row would make the page scroll.
+
+They are kept in `claude.toml` in the island's data folder, beside the island's `settings.toml`:
+
+```toml
+sessions = true
+popups = true
+```
+
+`sessions` is the "Claude" switch. A switch the file leaves out is on, and so are both when the file is missing or
+cannot be read. The file is read when the island starts; a change made by hand counts from the next start. It is a file
+of its own because `settings.toml` is upstream's: the store's build writes that file anew from the settings it knows
+and would drop the fork's two with every change, and reading them there would mean new fields in upstream's `Settings`.
+
+**The words.** What the island says about the sessions goes through the island's catalog like upstream's own text: the
+English text in the source is the key, and a language's catalog gives the translation. The five catalogs in
+`crates/island-core/i18n` are upstream's files, and the fork adds no entries to them, so these show in English in every
+language:
+
+```text
+"{name} needs permission"   "{name} has a question"   "{name} is done"
+"{name} is working"         "{name} is idle"
+```
+
+"Popups" on the switch is upstream's own key and is translated; "Claude" is a name. To translate the five, put them
+into `i18n\<language>.toml` beside the program (`i18n\fr.toml`, say), which the island lays over its own catalog at
+the start:
+
+```toml
+"{name} needs permission" = "{name} demande une autorisation"
+```
+
 ## The fork's own files
 
 | File | What it is |
 | --- | --- |
-| `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor. Unit-tested. |
-| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. And what a click does: delete a session's file, bring its editor window to the front. |
-| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island shows of the sessions. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
+| `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor, the two switches and how their file reads. Unit-tested. |
+| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its editor window to the front. And the two switches as they are now, with their file. |
+| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island shows of the sessions, and the two switches in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
 | `claude-hooks/state.sh` | The hook that Claude Code runs in WSL: it writes the state files. |
 | `claude-hooks/install.sh` | Puts the hook into Claude Code's settings, and takes it out again. |
 | `claude-hooks/test.sh` | Checks the two in a temporary folder. |
@@ -98,6 +142,7 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/app.rs` | one call in `notifications_body`, before the loop over the notifications | puts the session rows at the top of the tab's list |
 | `crates/rustyisland/src/app.rs` | a `continue` at the top of that loop | a session's notification is not listed a second time under its row |
 | `crates/rustyisland/src/app.rs` | an early return at the top of `rows_in_tab` | the height of the open island counts the session rows |
+| `crates/rustyisland/src/app.rs` | one line in `settings_body`, after the loop that fills the row of tabs | puts the two switches at the end of that row |
 
 ## The state files
 
