@@ -10,7 +10,6 @@ use thiserror::Error;
 
 pub mod hook;
 pub mod setup;
-pub mod usage;
 
 /// The version of the file format this build reads. A file that names another one is skipped, not guessed at.
 pub const PROTOCOL: u32 = 1;
