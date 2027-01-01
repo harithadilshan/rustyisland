@@ -303,7 +303,7 @@ of another kind counts as missing.
 | `mode` | The permission mode, as Claude Code names it (`default`, `acceptEdits`, `plan`, `auto`). |
 | `tool`, `target` | While `working`: the tool that started last, and the first line of its command, file or address. While `waiting_permission`: the tool that waits and the whole of what it wants to do, with its line breaks, up to 2000 characters. |
 | `options` | While `waiting_question`: the answers the question offers. |
-| `elapsed` | Whole seconds from the prompt to the writing of the file. The island counts back from the file's time, so a hook's clock is never compared with Windows'. |
+| `elapsed` | Whole seconds from the user's last prompt to the writing of the file. The island counts back from the file's time, so a hook's clock is never compared with Windows'. |
 | `context_used`, `context_size` | The tokens in the context window after the last answer, and the window's size. |
 | `ask`, `ask_wait` | While `waiting_permission`: the island may answer this request, see "Answers" below. |
 
@@ -467,8 +467,15 @@ came and the last count of the context. It goes when the session ends.
 - A session that is killed says nothing. Its file stays until it expires (see "Ageing") or you take it off the list.
 - A session without a window (`claude -p` in a script) is a session too: it is listed while it runs, and its "done"
   goes when its process ends.
-- Claude Code hands its own notices to a session as prompts, the result of a background task for one. Such a prompt
-  starts a turn like any other, and the time counts anew; the line of the session's last real prompt stays.
+- Claude Code hands its own notices to a session as prompts: the result of a background task, the message of an agent.
+  They come in the middle of a turn or start one, and change neither the line of the session's last real prompt nor
+  its time, which goes on counting from that prompt. So where a background task ends an hour after the answer, the
+  turn it starts shows more than an hour. A prompt of your own starts the time anew, also in the middle of a turn.
+- A notice is known by how it starts: a tag in small letters without an underscore, as in `<task-notification>` or
+  `<agent-message from="...">`. A prompt of yours that starts with such a tag (`<div class="x"> why is this off?`) is
+  taken for one, and the line and the time stay those of the prompt before.
+- Where the hook has not seen the prompt (it was installed in the middle of a turn), the time counts from the first
+  event it sees the session at work with.
 - A subagent's tools are the session's tools to a hook: while one runs, the file names the subagent's model.
 
 **Checked with** Claude Code 2.1.358 in WSL 2, in sessions without a terminal that a program drove over the
