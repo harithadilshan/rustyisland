@@ -492,7 +492,16 @@ same() { [ "$(jq -S -c . "$1")" = "$(jq -S -c . "$2")" ]; }
 # the settings without our entries, to compare with what was there before
 without_ours() { jq -S -c "if .hooks then .hooks |= (with_entries(.value |= map(select($ours | not)) | select(.value | length > 0))) else . end | if .hooks == {} then del(.hooks) else . end" "$1"; }
 count_ours() { jq -r "[.hooks[][] | select($ours)] | length" "$1"; }
-inst() { CLAUDE_CONFIG_DIR=$cfg sh "$here/install.sh" "$@" </dev/null; }
+# The installer asks which versions of Claude Code are here. It gets a home folder and a claude command made up for it,
+# on a PATH without the machine's own.
+vhome=$work/vhome fakebin=$work/bin
+mkdir -p "$vhome" "$fakebin"
+clean_path=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -x "$d/claude" ] || printf '%s:' "$d"; done)
+clean_path=${clean_path%:}
+# claude_says <what claude --version prints> [where]: the made-up command
+claude_says() { printf '#!/bin/sh\necho "%s"\n' "$1" >"${2:-$fakebin/claude}"; chmod 755 "${2:-$fakebin/claude}"; }
+claude_says '2.1.358 (Claude Code)'
+inst() { HOME=$vhome PATH=$fakebin:$clean_path CLAUDE_CONFIG_DIR=$cfg sh "$here/install.sh" "$@" </dev/null; }
 # fake_stop <settings> <folder>: runs the command registered for Stop as Claude Code would, and says whether a file came
 fake_stop() {
     local command
@@ -554,6 +563,80 @@ for older in "$first" "$between"; do
 done
 inst --remove >/dev/null 2>&1
 ok "$([ "$(jq -c . "$cfg/settings.json")" = '{}' ] && echo yes)" "remove takes out both kinds"
+
+echo "== the installer: the copy of the settings from before the hook"
+cfg=$work/c13
+copy=$cfg/settings.json.before-rustyisland
+mkdir -p "$cfg"
+echo '{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]}}' >"$cfg/settings.json"
+cp "$cfg/settings.json" "$work/c13.json"
+inst --dir "$out" >/dev/null 2>&1
+ok "$(cmp -s "$copy" "$work/c13.json" && echo yes)" "first install: the copy is the original"
+said=$(inst --dir "$work/other-island" 2>&1)
+ok "$(grep -q other-island "$cfg/settings.json" && cmp -s "$copy" "$work/c13.json" && echo yes)" "an update leaves the copy alone"
+ok "$(printf '%s' "$said" | grep -qF "as it was before the hook: $copy" && echo yes)" "and still names it"
+inst --remove >/dev/null 2>&1
+ok "$([ "$(count_ours "$cfg/settings.json")" = 0 ] && cmp -s "$copy" "$work/c13.json" && echo yes)" "remove leaves the copy alone"
+echo '{"model":"y"}' >"$cfg/settings.json"
+cp "$cfg/settings.json" "$work/c13.json"
+inst --dir "$out" >/dev/null 2>&1
+ok "$(cmp -s "$copy" "$work/c13.json" && echo yes)" "a fresh install replaces a copy left from earlier"
+rm -f "${copy:?}"
+cp "$cfg/settings.json" "$work/c13.json"
+inst --dir "$work/other-island" >/dev/null 2>&1
+ok "$(cmp -s "$copy" "$work/c13.json" && echo yes)" "with no copy there, one is made even when the hook is in"
+
+echo "== the installer: the versions of Claude Code, and the entry for Interrupt"
+extensions=$vhome/.vscode-server/extensions
+has_interrupt() { jq -r "[.hooks.Interrupt[]? | select($ours)] | length" "$cfg/settings.json"; }
+# with_versions <what> <entries> [line expected]: a fresh install with the versions that are made up just now
+n=0
+with_versions() {
+    local said line
+    n=$((n + 1))
+    cfg=$work/v$n
+    said=$(inst --dir "$out" 2>&1)
+    line=$(printf '%s' "$said" | grep '^left out' || :)
+    ok "$([ "$(count_ours "$cfg/settings.json")" = "$2" ] && [ "$(has_interrupt)" = $(($2 - 13)) ] && [ "$line" = "${3:-}" ] && echo yes)" "$1: $2 entries${line:+, $line}"
+}
+old_line='left out the entry for Interrupt: Claude Code 2.1.319 here does not know that event'
+none_line='left out the entry for Interrupt: no Claude Code was found here to ask for its version'
+with_versions "claude 2.1.358" 14
+claude_says '2.1.319 (Claude Code)'
+with_versions "claude 2.1.319" 13 "$old_line"
+claude_says '2.2.0 (Claude Code)'
+with_versions "claude 2.2.0 is later" 14
+claude_says '3.0.1 (Claude Code)'
+with_versions "claude 3.0.1 is later" 14
+claude_says '2.1.1000 (Claude Code)'
+with_versions "the numbers are compared as numbers" 14
+claude_says '2.1.358 (Claude Code)'
+mkdir -p "$extensions/anthropic.claude-code-2.1.319-linux-x64" "$extensions/anthropic.claude-code-2.1.400-linux-x64"
+with_versions "an older extension beside a new claude" 13 "$old_line"
+rmdir "$extensions/anthropic.claude-code-2.1.319-linux-x64"
+with_versions "only new ones" 14
+rm -f "${fakebin:?}/claude"
+with_versions "the extension alone" 14
+rmdir "$extensions/anthropic.claude-code-2.1.400-linux-x64"
+with_versions "no claude and no extension" 13 "$none_line"
+claude_says 'command not found: nonsense 9'
+with_versions "a version that cannot be read" 13 "$none_line"
+rm -f "${fakebin:?}/claude"
+mkdir -p "$vhome/.local/bin"
+claude_says '2.1.319 (Claude Code)' "$vhome/.local/bin/claude"
+with_versions "claude in ~/.local/bin, not on PATH" 13 "$old_line"
+rm -f "${vhome:?}/.local/bin/claude"
+# an install with the entry, beside someone else's for the same event, and then an older Claude Code appears
+cfg=$work/c14
+mkdir -p "$cfg"
+echo '{"hooks":{"Interrupt":[{"hooks":[{"type":"command","command":"my-own"}]}]}}' >"$cfg/settings.json"
+claude_says '2.1.358 (Claude Code)'
+inst --dir "$out" >/dev/null 2>&1
+ok "$([ "$(count_ours "$cfg/settings.json")" = 14 ] && [ "$(has_interrupt)" = 1 ] && echo yes)" "fourteen, beside someone else's Interrupt"
+claude_says '2.1.319 (Claude Code)'
+inst --dir "$out" >/dev/null 2>&1
+ok "$([ "$(count_ours "$cfg/settings.json")" = 13 ] && [ "$(has_interrupt)" = 0 ] && [ "$(jq -c '.hooks.Interrupt' "$cfg/settings.json")" = '[{"hooks":[{"type":"command","command":"my-own"}]}]' ] && echo yes)" "run again beside 2.1.319: ours goes, theirs stays"
+claude_says '2.1.358 (Claude Code)'
 
 echo "== the installer: settings of other kinds"
 cfg=$work/c3

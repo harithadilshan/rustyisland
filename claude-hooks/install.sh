@@ -7,10 +7,16 @@
 #                                (a portable rustyfiles); a Windows path or a WSL path
 #
 # Run it where Claude Code runs: inside WSL for the sessions there. Other hooks in the settings stay as they are; only
-# the entries that run this hook are added, replaced or removed. The settings as they were are kept beside the file.
+# the entries that run this hook are added, replaced or removed. A copy from before the hook is kept beside the file.
 # The hook has 5 seconds for each event, and an hour for a permission request, which it may wait on for the island's
 # answer. Beside them, when a tool starts and when a batch ends, it runs once more to show what is at work, and Claude
 # Code does not wait for that.
+#
+# One entry is not always written. Claude Code before 2.1.358 may not know the event Interrupt, and says so in a warning
+# at each start that has to be confirmed, and all the Claude Code programs here read the same settings: the claude
+# command and the one inside each version of the extension for Visual Studio Code. So Interrupt is registered only when
+# every version found is 2.1.358 or later; run this again once they are. Without it the island goes on showing a turn
+# that was interrupted as at work until the session does something else.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +36,7 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     -h | --help)
-        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -83,12 +89,46 @@ else
     echo '{}' >"$settings"
 fi
 
+# The versions of Claude Code on this side, one a line. What cannot be read counts as not there.
+claude_versions() {
+    claude=$(command -v claude 2>/dev/null) || claude=
+    # from inside WSL a claude on a Windows drive is the Windows side's, which has settings of its own
+    case $claude in '' | /mnt/*) claude=$HOME/.local/bin/claude ;; esac
+    {
+        if [ -x "$claude" ]; then
+            said=$("$claude" --version </dev/null 2>/dev/null) || said=
+            printf '%s\n' "${said%%[[:space:]]*}"
+        fi
+        for folder in "$HOME"/.vscode-server/extensions/anthropic.claude-code-*-*; do
+            [ -d "$folder" ] || continue
+            folder=${folder##*/anthropic.claude-code-}
+            printf '%s\n' "${folder%%-*}"
+        done
+    } | grep -x '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' || :
+}
+oldest_of() { sort -t. -k1,1n -k2,2n -k3,3n | head -n 1; }
+
+# the first version that is known to have the event Interrupt
+needed=2.1.358
+interrupt=
+left_out=
+if [ -z "$remove" ]; then
+    oldest=$(claude_versions | oldest_of)
+    if [ -z "$oldest" ]; then
+        left_out="no Claude Code was found here to ask for its version"
+    elif [ "$(printf '%s\n' "$oldest" "$needed" | oldest_of)" = "$needed" ]; then
+        interrupt=1
+    else
+        left_out="Claude Code $oldest here does not know that event"
+    fi
+fi
+
 # single quotes around each path, for the shell that runs the command
 quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 command=
 [ -n "$remove" ] || command="$(quoted "$hook") $(quoted "$dir")"
 
-jq --arg mark "$mark" --arg command "$command" '
+jq --arg mark "$mark" --arg command "$command" --arg interrupt "$interrupt" '
     def ours: (.command? // "") | tostring | contains($mark);
     def has_ours: any((.hooks? // [])[]?; ours);
     # our hook out of every event; a matcher group or an event that held nothing else goes with it
@@ -121,7 +161,7 @@ jq --arg mark "$mark" --arg command "$command" '
         | add("PermissionDenied")
         | add("Stop")
         | add("StopFailure")
-        | add("Interrupt")
+        | if $interrupt == "" then . else add("Interrupt") end
         | add("SessionEnd")
         | activity("PreToolUse")
         | activity("PostToolBatch")
@@ -143,15 +183,24 @@ fi
 if [ "$(jq -S -c . "$new")" = "$(jq -S -c . "$settings")" ]; then
     echo "$settings already was as it should be"
 else
-    cp -p "$settings" "$before"
+    # The copy is the settings from before this hook: settings that already hold it must not take that one's place.
+    # shellcheck disable=SC2016  # jq's variable, not the shell's
+    held='any(.hooks | .. | objects; (.command? // "") | tostring | contains($mark))'
+    if [ -e "$before" ] && jq -e --arg mark "$mark" "$held" "$settings" >/dev/null 2>&1; then
+        was="as it was before the hook"
+    else
+        cp -p "$settings" "$before"
+        was="as it was"
+    fi
     chmod --reference="$settings" "$new" 2>/dev/null || true
     mv -f "$new" "$settings"
-    echo "changed $settings (as it was: $before)"
+    echo "changed $settings ($was: $before)"
 fi
 if [ -n "$remove" ]; then
     echo "the hook is removed"
 else
     echo "the hook is $hook"
+    [ -z "$left_out" ] || echo "left out the entry for Interrupt: $left_out"
     if [ -d "$dir" ]; then
         echo "it writes to $dir"
     else
