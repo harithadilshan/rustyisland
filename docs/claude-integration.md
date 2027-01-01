@@ -350,6 +350,52 @@ claude: demo (test-1) gone
 A file that is not read is named there once, with the reason (`claude: bad.json skipped: ...`). Delete the file to end
 the test session.
 
+## The store and a build of this fork
+
+What rustyfiles' add-on store does with an installed rustyisland, and what the island does itself. The store's side
+was read in rustyfiles' source (`crates/rf-app/src/addons.rs` and `addons_page.rs`, version 1.3.4). The island's side
+is upstream's `win/update.rs`, `win/startup.rs` and `win/instance.rs`, which the fork leaves as they are; the handing
+over and the script were also tried, with two copies of one build in a test folder.
+
+**Where the store keeps it.** `%LOCALAPPDATA%\rustyfiles-addons\rustyisland\<version>\rustyisland.exe`, with
+`installed.json` beside the version folders, which names the version and the program. The store never looks into the
+program: whatever file stands there is "rustyisland *version*, installed".
+
+**An update.** rustyfiles reads the list of add-ons 30 seconds after it starts and every 6 hours after that. When the
+list has a newer version than `installed.json` names, rustyfiles installs it by itself if "update add-ons automatically"
+is on. Otherwise it waits for a click: on Update in the add-on's card, or on the notice in the status bar, which
+installs every waiting update at once. Installing unpacks the new version into a folder of its own, writes
+`installed.json`, and deletes the other version folders as far as Windows lets it while a program in them runs.
+
+The island reads `installed.json` every 15 seconds. When that names another version than the folder the island runs
+from, and that version's program is there, the island starts it and quits.
+
+**Remove.** The card's Remove ends every program that runs from the add-on's folder and deletes the folder.
+
+**What stays.** The island's data is not in that folder. `%APPDATA%\rustyisland`, with the settings, `claude.toml` and
+the state files, is touched by neither an update nor Remove.
+
+**Starting at sign-in.** The store does not start the island; only the Open button of its card does. "Start with
+Windows" in the island's Settings writes a Run entry that runs a script in the data folder. The script looks for
+`installed.json` two folders above the program that wrote it and starts the program named there; where there is no
+such file, or the program it names is gone, it starts the program that wrote it. An island with the switch on writes
+the script anew each time it starts.
+
+**One island.** A second rustyisland that is started tells the running one to open its Settings, and ends.
+
+So it matters where a build of this fork is put:
+
+| | In the store's folder, in the place of the store's program | In a folder of its own |
+| --- | --- | --- |
+| A store update | replaces it. The new version is upstream's; the running fork hands over to it within 15 seconds, and from then on no session is shown. Nothing says so. | does not reach it |
+| The card's Remove | ends and deletes it | does not reach it |
+| The card in rustyfiles | "installed", and Open starts the fork's build | "not installed" |
+| Start at sign-in | "Start with Windows" | "Start with Windows" |
+| A new upstream release | is offered as an update in rustyfiles | is not announced |
+
+Beside a build in a folder of its own, the store's rustyisland should not be installed as well: the island that starts
+first is the one that runs, and each one with "Start with Windows" on makes the sign-in script start itself.
+
 ## Moving to a new upstream release
 
 ```powershell
