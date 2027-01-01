@@ -27,6 +27,8 @@ where the new code has to be hooked in.
 | More about each session in its file: title, program, model, mode, the tool at work, the time, the context | done: both hooks write it, the tab shows it |
 | Allow and Deny in the island | done: in the tab's cards and on the card that peeks |
 | How much of the plan is used, in a line below the cards | done; the figures are Claude Code's own copy, which can be old |
+| Connecting Claude Code from the empty tab: on Windows, and in WSL's default distribution | done |
+| Your own pictures inside the rings, still or animated | done |
 | The Claude desktop app's own notifications on the fork's card | drawn, and looked at with a made-up one; not yet seen with a real one |
 
 ## What you see
@@ -97,6 +99,14 @@ three lines of sixty characters, cannot be allowed from it: the card then has on
 session's window, where all of it can be read. Nothing is allowed unread. The same holds for a request that names
 nothing, as that of a tool the hook has no words for. The card that peeks has the same buttons under the same rule.
 
+**An empty tab** says that no session is open, and has a line for each place Claude Code runs in: "Claude Code on
+Windows", and "Claude Code in WSL" where this PC has WSL. A line says "Connected" where the hook is in place, and has
+a "Connect" button where it is not. The button does what the commands under "The hook" and "Claude Code on Windows" do,
+and the line then says how it went, with the installer's own last words where it did not get through. For Windows,
+"Connected" means that Claude Code's settings name this very program. For WSL the island cannot look without starting
+WSL, so it goes by what a hook there leaves behind, the file of the plan's figures; where that is missing the line
+offers "Connect", and pressing it again does no harm.
+
 **How much of your plan is used**, in one line below the cards: the five hours and the week, each with a bar, the per
 cent that is used and the time until it starts anew. A bar turns amber from 80 per cent. The island reads these
 figures where Claude Code keeps its own copy of them, see "The plan's figures" under "The state files". It asks no
@@ -121,7 +131,10 @@ tab's icon were looked at in a test copy of the island, with made-up session fil
 peeks wrote its answer file. Not yet seen: the card of a real request answered from the island. And with no way to
 try them short of moving the pointer or another program's window: the island opening on the Claude tab from a card the
 pointer rests on, and a terminal's or the desktop app's window coming to the front after a click. The line of the
-plan's figures was looked at with made-up figures and with the real ones of Claude Code on Windows. The card for the
+plan's figures was looked at with made-up figures and with the real ones of Claude Code on Windows. Both "Connect"
+buttons were pressed in a test copy whose Claude Code folder was a made-up one, on Windows and inside WSL: the entries
+and the hook came to be there, and the real settings stayed as they were. Test pictures in the art folder, one of them
+animated, showed inside the rings and moved. The card for the
 desktop app's notification was looked at in a build that took a made-up notification for one of the app's; no real
 one has come by yet.
 
@@ -170,7 +183,8 @@ language:
 "Claude needs your permission"   "Claude has a question"   "Claude has finished"
 "Answer it in the session's own window"
 "5 h"   "Week"   "{age} old"
-"No Claude Code session is open"   "Sessions show up here once Claude Code's hook is installed"
+"No Claude Code session is open"   "Sessions show up here once Claude Code is connected:"
+"Claude Code on Windows"   "Claude Code in WSL"   "Connect"   "Connected"   "Connecting…"   "Try again"
 ```
 
 "Popups" on the switch is upstream's own key and is translated; "Claude" is a name. To translate the others, put them
@@ -188,12 +202,13 @@ the start:
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor, the switches and how their file reads. Unit-tested. |
 | `crates/island-core/src/claude/hook.rs` | The hook's rules for Windows: what each of Claude Code's events makes of a session's file, and the answer to a permission request. Unit-tested. |
 | `crates/island-core/src/claude/usage.rs` | The plan's figures: reading them out of Claude Code's config file and out of the small file a hook writes, how old they are, and how long until a spell starts anew. Unit-tested. |
-| `crates/island-core/src/claude/setup.rs` | Puts the hook into the text of Claude Code's settings on Windows and takes it out, keeping the order of everything else. Unit-tested. |
+| `crates/island-core/src/claude/setup.rs` | Puts the hook into the text of Claude Code's settings on Windows and takes it out, keeping the order of everything else. And writes the script that installs the hook inside WSL. Unit-tested. |
 | `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its window to the front. The switches as they are now, with their file. The folder for answers, with the island's acknowledgement of each request. And the plan's figures, from where Claude Code leaves them. |
-| `crates/rustyisland/src/win/claude_hook.rs` | The island's program as Claude Code's hook on Windows: reads the event, applies the rules to the session's file, waits for an answer where the island may give one. And `claude-install`, which writes the settings. |
+| `crates/rustyisland/src/win/claude_hook.rs` | The island's program as Claude Code's hook on Windows: reads the event, applies the rules to the session's file, waits for an answer where the island may give one. And `claude-install`, which writes the settings, and the installing of the hook inside WSL: the program carries `claude-hooks/state.sh` and `install.sh` with it as they were when it was built. |
 | `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the news it raises, the closed island, a click on a session, and the two switches in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
-| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, and the line of the plan's figures. |
+| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, the line of the plan's figures, and the lines of the empty tab that connect Claude Code. |
 | `crates/rustyisland/src/app/claude/toast.rs` | The card for a session's news where the island peeks, and the size it gives the peek. |
+| `crates/rustyisland/src/app/claude/art.rs` | Your own pictures for the rings, from a folder beside the island's settings: reading them, and stepping through an animated one. |
 | `crates/rustyisland/src/app/claude/ring.rs` | The ring around a session's icon, the programs' icons as Windows has them, and Claude's mark from a file on the PC. |
 | `claude-hooks/state.sh` | The hook that Claude Code runs in WSL: it writes the state files. |
 | `claude-hooks/install.sh` | Puts the hook into Claude Code's settings, and takes it out again. |
@@ -372,6 +387,12 @@ because `jq` writes it anew. The file as it was before the hook came is kept bes
 nothing, and the entries of an earlier build of this fork are replaced. `--remove` takes out the entries that run this
 hook and no others, and deletes the hook and what it keeps in memory.
 
+The "Connect" button of the island's empty Claude tab runs the same installer, in WSL's default distribution and for
+the folder that island reads: the island's program carries the two scripts with it, unpacks them inside WSL into a
+temporary folder, runs the installer and takes the folder away. It carries them as they were when it was built, so a
+newer hook comes with a newer build of the island. WSL is started for it if it is not running. Claude Code in another
+distribution is connected with the commands above.
+
 **One entry is not always written.** Claude Code 2.1.319 does not know the event `Interrupt`: with an entry for it in
 the settings, it stops at its start in a terminal with a "Settings Warning" that has to be confirmed. 2.1.358 takes the
 entry. All the Claude Code programs on one side read the same settings and can be of different versions, so the
@@ -534,6 +555,9 @@ out; then eleven entries are written and not twelve.
 These settings are read by Claude Code in a terminal, by the extension of Visual Studio Code for a folder on Windows,
 and by the Claude desktop app for its local sessions. One install serves the three.
 
+The "Connect" button of the island's empty Claude tab does what the first line does, for the island it is pressed in.
+Pressed in a second copy of the island, it makes that copy the hook.
+
 **When the island moves.** An entry names the program by its path. A newer version in another folder, which is how the
 store updates, would leave the entries pointing at a program that is gone. So the island looks when it starts: if the
 program the entries name is no longer there, it writes them again for itself, and says so in its log. It does nothing
@@ -591,6 +615,13 @@ Nothing of Anthropic's is in this repository. What the island shows of Claude, i
 - **The icon inside a ring** is the program's own, as Windows shows it in the Start menu: Visual Studio Code, Windows
   Terminal, the Claude app. A program that is not installed, and a session whose program the hook could not tell, get
   a plain glyph.
+
+- **Your own pictures** can stand inside the ring in the place of Claude's mark, on the card that peeks and in the
+  closed island: put `working`, `waiting` or `done` into a folder `claude-art` in the island's data folder
+  (`%APPDATA%\rustyisland\claude-art\working.gif`), as a GIF, PNG, WebP, JPEG or BMP. A GIF with several frames
+  plays, at up to fifteen pictures a second; with "Reduce motion" its first frame stands still. A picture is drawn
+  round, is kept at 96 px on a side at most, and a file over 8 MB is not read. The folder is read when the island
+  starts. The cards of the tab keep the program's icon inside their rings.
 
 The colours are the fork's own choice: a warm one for a session at work, amber for one that waits, green for one that
 has finished.
