@@ -39,6 +39,34 @@ const ASK_TIMEOUT: u64 = 3630;
 pub struct Hook<'a> {
     pub exe: &'a str,
     pub folder: &'a str,
+    /// Whether every Claude Code that reads the settings knows the `Interrupt` event ([`knows_interrupt`]). One that
+    /// does not stops at its start with a warning about the entry, so the entry is left out for it; an interrupted
+    /// turn then shows as at work until the session's next prompt.
+    pub interrupt: bool,
+}
+
+/// The oldest Claude Code that was seen to take an entry for `Interrupt`. 2.1.319 was seen to refuse one.
+pub const INTERRUPT_SEEN: (u32, u32, u32) = (2, 1, 358);
+
+/// The version at the start of what `claude --version` prints ("2.1.358 (Claude Code)"), or of the rest of a folder's
+/// name that carries one ("2.1.358-win32-x64").
+pub fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut numbers = text.trim_start().splitn(3, '.').map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    });
+    Some((numbers.next()??, numbers.next()??, numbers.next()??))
+}
+
+/// Whether the `Interrupt` entry can be written where these versions of Claude Code read the settings: each of them
+/// has to know the event, and where none was found, nothing is known.
+pub fn knows_interrupt(versions: &[(u32, u32, u32)]) -> bool {
+    !versions.is_empty() && versions.iter().all(|version| *version >= INTERRUPT_SEEN)
+}
+
+/// The events the hook is registered for where `hook` is installed.
+fn events(hook: &Hook<'_>) -> impl Iterator<Item = &'static str> {
+    EVENTS.into_iter().filter(move |event| hook.interrupt || *event != "Interrupt")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,7 +164,7 @@ fn standing(root: &[(String, Json)], hook: &Hook<'_>) -> Status {
     if found.is_empty() {
         return Status::Absent;
     }
-    let once_each = found.len() == EVENTS.len() && EVENTS.iter().all(|event| found.contains(event));
+    let once_each = found.len() == self::events(hook).count() && self::events(hook).all(|event| found.contains(&event));
     if as_written && once_each { Status::Installed } else { Status::Differs }
 }
 
@@ -352,7 +380,7 @@ fn tidy(root: &mut Members, emptied: &[String]) {
 /// Appends one matcher group with the island's handler to each event.
 fn add(root: &mut Members, hook: &Hook<'_>) {
     let Json::Object(events) = member(root, "hooks", Json::Object(Members::new())) else { return };
-    for event in EVENTS {
+    for event in self::events(hook) {
         if let Json::Array(groups) = member(events, event, Json::Array(Vec::new())) {
             let group = vec![("hooks".to_owned(), Json::Array(vec![handler(event, hook)]))];
             groups.push(Json::Object(group));
@@ -397,7 +425,7 @@ mod tests {
 
     const EXE: &str = r"C:\Program Files\rustyisland\rustyisland.exe";
     const FOLDER: &str = r"C:\Users\u\AppData\Roaming\rustyisland\claude";
-    const HOOK: Hook<'static> = Hook { exe: EXE, folder: FOLDER };
+    const HOOK: Hook<'static> = Hook { exe: EXE, folder: FOLDER, interrupt: true };
 
     fn changed(result: Result<Change, Error>) -> String {
         match result {
@@ -436,6 +464,43 @@ mod tests {
     }
 
     #[test]
+    fn an_older_claude_code_gets_no_entry_for_the_event_it_does_not_know() {
+        let older = Hook { interrupt: false, ..HOOK };
+        let text = changed(install(r#"{"theme":"dark"}"#, &older));
+        assert_installed(&text, &older);
+        assert_eq!(our_handlers(&text).len(), 11);
+        assert!(parsed(&text)["hooks"].get("Interrupt").is_none());
+        assert_eq!(status(&text, &older), Status::Installed);
+        assert_eq!(install(&text, &older), Ok(Change::Same));
+        // the same settings are not as they should be once every Claude Code knows the event, and the other way round
+        assert_eq!(status(&text, &HOOK), Status::Differs);
+        let newer = changed(install(&text, &HOOK));
+        assert_installed(&newer, &HOOK);
+        assert_eq!(status(&newer, &older), Status::Differs);
+        // back to an older one: the entry goes, and another program's hook on that event stays
+        let mut shared = parsed(&newer);
+        shared["hooks"]["Interrupt"].as_array_mut().unwrap().insert(0, json!({"hooks": [{"type": "command", "command": "other.exe"}]}));
+        let back = changed(install(&shared.to_string(), &older));
+        assert_installed(&back, &older);
+        assert_eq!(parsed(&back)["hooks"]["Interrupt"], json!([{"hooks": [{"type": "command", "command": "other.exe"}]}]));
+    }
+
+    #[test]
+    fn a_version_is_read_from_what_claude_prints_and_from_a_folder_s_name() {
+        assert_eq!(version("2.1.358 (Claude Code)"), Some((2, 1, 358)));
+        assert_eq!(version("  2.1.319\r\n"), Some((2, 1, 319)));
+        assert_eq!(version("2.1.358-win32-x64"), Some((2, 1, 358)));
+        assert_eq!(version("10.0.1"), Some((10, 0, 1)));
+        for text in ["", "claude", "2.1", "2.x.3", "v2.1.358", "2..5", "-1.2.3"] {
+            assert_eq!(version(text), None, "{text}");
+        }
+        assert!(knows_interrupt(&[(2, 1, 358)]) && knows_interrupt(&[(2, 1, 400), (2, 2, 0), (3, 0, 1)]));
+        assert!(!knows_interrupt(&[(2, 1, 357)]) && !knows_interrupt(&[(2, 1, 358), (2, 1, 319)]) && !knows_interrupt(&[(1, 9, 999)]));
+        // where no Claude Code was found, nothing is known of what it takes
+        assert!(!knows_interrupt(&[]));
+    }
+
+    #[test]
     fn the_program_the_settings_name_can_be_asked_for() {
         assert_eq!(registered(""), None);
         assert_eq!(registered("{"), None);
@@ -450,8 +515,8 @@ mod tests {
 
     fn assert_installed(text: &str, hook: &Hook<'_>) {
         let found = our_handlers(text);
-        assert_eq!(found.len(), 12);
-        for event in EVENTS {
+        assert_eq!(found.len(), events(hook).count());
+        for event in events(hook) {
             let mut expected = json!({"type": "command", "command": hook.exe, "args": ["claude-hook", hook.folder]});
             expected["timeout"] = json!(if event == "PermissionRequest" { 3630 } else { 5 });
             if event != "PermissionRequest" && event != "SessionEnd" {
@@ -558,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_new_path_leaves_the_keys_in_their_places() {
-        let old = Hook { exe: r"D:\old\rustyisland.exe", folder: "f" };
+        let old = Hook { exe: r"D:\old\rustyisland.exe", folder: "f", interrupt: true };
         let text = changed(install(r#"{"a": 1}"#, &old));
         let text = text.replacen("\"a\": 1,", "", 1).replace("\n}\n", ",\n  \"z\": 2\n}\n");
         let moved = changed(install(&text, &HOOK));
@@ -624,8 +689,8 @@ mod tests {
     fn the_status_says_whether_the_hook_is_there_and_current() {
         let installed = changed(install("{}", &HOOK));
         assert_eq!(status(&installed, &HOOK), Status::Installed);
-        assert_eq!(status(&installed, &Hook { exe: r"D:\rustyisland.exe", folder: FOLDER }), Status::Differs);
-        assert_eq!(status(&installed, &Hook { exe: EXE, folder: "elsewhere" }), Status::Differs);
+        assert_eq!(status(&installed, &Hook { exe: r"D:\rustyisland.exe", folder: FOLDER, interrupt: true }), Status::Differs);
+        assert_eq!(status(&installed, &Hook { exe: EXE, folder: "elsewhere", interrupt: true }), Status::Differs);
         let mut missing = parsed(&installed);
         missing["hooks"].as_object_mut().unwrap().remove("Stop");
         assert_eq!(status(&missing.to_string(), &HOOK), Status::Differs);
@@ -679,7 +744,7 @@ mod tests {
 
     #[test]
     fn odd_paths_are_kept_exactly() {
-        let hook = Hook { exe: r"C:\Users\Zoë Q\App Data\rustyisland.exe", folder: "C:\\it's \"here\"\\クロード" };
+        let hook = Hook { exe: r"C:\Users\Zoë Q\App Data\rustyisland.exe", folder: "C:\\it's \"here\"\\クロード", interrupt: true };
         let text = changed(install("{}", &hook));
         assert_installed(&text, &hook);
         assert_eq!(parsed(&text)["hooks"]["Stop"][0]["hooks"][0]["command"], hook.exe);
