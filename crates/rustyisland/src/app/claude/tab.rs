@@ -501,7 +501,7 @@ impl IslandView {
                 let unix = win::unix_now();
                 self.island.tab() == Tab::Claude && super::shown().iter().any(|s| !s.faded(unix) && (s.state == State::Working || s.state.waiting()))
             }
-            Mode::Peek => self.claude_peeks_waiting(),
+            Mode::Peek => self.claude_peek_moves(),
             Mode::Closed => self.claude_mini_shown(),
         };
         if !moves || ON_ITS_WAY.swap(true, Ordering::Relaxed) {
