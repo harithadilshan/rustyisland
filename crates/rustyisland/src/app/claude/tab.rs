@@ -43,10 +43,11 @@ fn send(ask: &str, answer: Answer) {
     sent.drain(..extra);
 }
 
-/// The lines of a command as a card shows them, and whether that is the whole of it.
+/// The lines of a command as a card shows them, and whether that is the whole of it. A request that names nothing
+/// (a tool the hook knows no words for) is not whole either: there is nothing to read.
 fn ask_lines(target: &str) -> (Vec<&str>, bool) {
     let lines: Vec<&str> = target.lines().collect();
-    let whole = lines.len() <= ASK_LINES && lines.iter().all(|line| line.chars().count() <= ASK_LINE) && !target.ends_with('…');
+    let whole = !lines.is_empty() && lines.len() <= ASK_LINES && lines.iter().all(|line| line.chars().count() <= ASK_LINE) && !target.ends_with('…');
     (lines.into_iter().take(ASK_LINES).collect(), whole)
 }
 
@@ -320,9 +321,10 @@ impl IslandView {
             Some(Answer::Allow) => buttons.child(note(self.tr("Allowed"))),
             Some(Answer::Deny) => buttons.child(note(self.tr("Denied"))),
             None if whole => buttons.child(button("allow", self.tr("Allow"), true, Answer::Allow)).child(button("deny", self.tr("Deny"), false, Answer::Deny)),
+            None if s.target.is_empty() => buttons.child(button("deny", self.tr("Deny"), false, Answer::Deny)).child(note(self.tr("Open it to see what it asks"))),
             None => buttons.child(button("deny", self.tr("Deny"), false, Answer::Deny)).child(note(self.tr("Open it to read all of the command"))),
         };
-        div().flex().flex_col().gap(px(5.0 * k)).child(code).child(buttons).into_any_element()
+        div().flex().flex_col().gap(px(5.0 * k)).children((!s.target.is_empty()).then_some(code)).child(buttons).into_any_element()
     }
 
     /// A card's second line, its colour, and whether it is a command to be set in the fixed-width font.
