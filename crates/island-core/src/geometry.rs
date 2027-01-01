@@ -154,6 +154,8 @@ pub fn open_height(tab: crate::state::Tab, items: usize) -> f32 {
             let (rows, row) = if items <= DEVICES_ONE_COLUMN { (items, DEVICE_ROW_H) } else { (items.div_ceil(2), DEVICE_TILE_H) };
             (bar + 16.0 + rows as f32 * (row + DEVICE_GAP) - DEVICE_GAP).min(OPEN_SIZE.1)
         }
+        // claude-integration: a line of its own on top, then a card for each session
+        Tab::Claude => (bar + 12.0 + 24.0 + 50.0 * items.clamp(1, 5) as f32 + 4.0).min(OPEN_SIZE.1),
         Tab::Settings => OPEN_SIZE.1,
     }
 }
