@@ -516,3 +516,38 @@ impl IslandView {
         .detach();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // by name: the toolkit has a `test` of its own, which `super::*` would put in the place of Rust's
+    use super::{ASK_LINE, ASK_LINES, BUTTONS, CODE_LINE, ask_height, ask_lines, clock, code_height};
+
+    #[test]
+    fn only_a_command_that_fits_the_card_is_whole() {
+        assert!(ask_lines("npm run migrate --env staging").1);
+        assert!(ask_lines("cd deploy\n./check.sh --all\n./release.sh").1);
+        assert!(ask_lines(&"x".repeat(ASK_LINE)).1);
+        // a fourth line, a line that is too long, a command the hook has cut short
+        assert_eq!(ask_lines("a\nb\nc\nd"), (vec!["a", "b", "c"], false));
+        assert!(!ask_lines(&"x".repeat(ASK_LINE + 1)).1);
+        assert!(!ask_lines("git commit -m …").1);
+    }
+
+    #[test]
+    fn a_request_that_names_nothing_is_not_whole() {
+        assert_eq!(ask_lines(""), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_request_is_as_tall_as_its_command_and_its_buttons() {
+        assert_eq!((code_height(""), ask_height("")), (0.0, BUTTONS));
+        assert_eq!(code_height("ls"), 10.0 + CODE_LINE);
+        // no taller than the lines a card shows
+        assert_eq!(ask_height("a\nb\nc\nd\ne"), 10.0 + CODE_LINE * ASK_LINES as f32 + 5.0 + BUTTONS);
+    }
+
+    #[test]
+    fn a_time_reads_as_a_stopwatch_shows_it() {
+        assert_eq!([clock(0), clock(42), clock(725), clock(3753)], ["0:00", "0:42", "12:05", "1:02:33"]);
+    }
+}
