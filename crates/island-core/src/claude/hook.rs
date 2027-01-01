@@ -107,6 +107,14 @@ fn first(text: &str) -> String {
     one_line(&line.replace("**", "").replace('`', ""), MAX_DETAIL)
 }
 
+/// Whether a prompt is one of Claude Code's own and not the user's: the result of a background task and the like come
+/// in as prompts too, and begin with a tag in small letters (`<task-notification>`).
+fn own_notice(prompt: &str) -> bool {
+    let Some(rest) = prompt.trim_start().strip_prefix('<') else { return false };
+    let name = rest.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-').count();
+    name > 0 && rest[name..].starts_with('>')
+}
+
 /// What a tool at work is told by: the first line of what it works on that says something.
 fn brief(target: &str) -> String {
     one_line(target.lines().find(|line| !line.trim().is_empty()).unwrap_or(""), MAX_ACTIVITY)
@@ -264,7 +272,12 @@ pub fn step(event: &Event, around: &Around<'_>) -> Step {
             next.calls.clear();
         }
         "UserPromptSubmit" => {
-            next.prompt = first(event.text("prompt"));
+            // What Claude Code puts in by itself starts a turn as the user's words do, but it is not what the session
+            // was asked: the line of the last real prompt stays.
+            let prompt = event.text("prompt");
+            if !own_notice(prompt) {
+                next.prompt = first(prompt);
+            }
             next.prompted = Some(around.now);
             next.work();
         }
@@ -675,6 +688,25 @@ mod tests {
         let s = run.after(ev("Interrupt"));
         assert_eq!((s.state, s.detail.as_str(), s.elapsed), (State::Idle, "", None));
         assert_eq!(run.step(ev("SessionEnd")), Step::Remove);
+    }
+
+    #[test]
+    fn what_claude_code_puts_in_by_itself_is_not_the_user_s_prompt() {
+        let mut run = Run::new();
+        // as the first thing in a session: a turn, with nothing that was asked
+        let s = run.after(prompt("<task-notification>\n<task-id>x</task-id>\n<status>completed</status>"));
+        assert_eq!((s.state, s.detail.as_str(), s.elapsed), (State::Working, "", Some(0)));
+        run.step(prompt("Fix the login"));
+        run.now += 40;
+        run.step(bash("PreToolUse", "ls", "t1"));
+        run.now += 5;
+        let s = run.after(prompt("  <system-reminder>\nA background task has ended."));
+        // the turn's clock starts anew and no tool is at work yet; the line is still what the user asked
+        assert_eq!((s.state, s.detail.as_str(), s.elapsed, s.tool.as_str()), (State::Working, "Fix the login", Some(0), ""));
+        // the user's own words, with whatever they hold
+        for (text, line) in [("Fix <b>this</b>", "Fix <b>this</b>"), ("<3 it", "<3 it"), ("<Task> do it", "<Task> do it"), ("< a >", "< a >")] {
+            assert_eq!(run.after(prompt(text)).detail, line, "{text}");
+        }
     }
 
     #[test]
