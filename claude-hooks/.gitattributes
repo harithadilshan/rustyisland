@@ -1,0 +1,2 @@
+# Shell scripts that run inside WSL straight from a checkout on the Windows drive: never with Windows line ends.
+*.sh text eol=lf
