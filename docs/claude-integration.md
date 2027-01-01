@@ -751,20 +751,29 @@ line was typed in. With "Start with Windows" on in its Settings, an island that 
 sign-in script anew, and from then on Windows starts this build. Nothing else is installed: the Start menu has no entry
 for it, and rustyfiles' card cannot open it. To start it by hand, run the program, for example with Win+R and its path.
 
-A running island keeps its program file open. To put a newer build in its place, close the island first:
+A running island keeps its program file open, and so does Claude Code whenever it runs the program as its hook: for
+a moment at each event, and for as long as a permission request waits for the island's answer. Windows lets an open
+file be renamed but not written over. So to put a newer build in its place, close the island and move the old program
+aside:
 
 ```powershell
-& "$env:LOCALAPPDATA\rustyisland-claude\current\rustyisland.exe" --quit
-Wait-Process rustyisland -ErrorAction SilentlyContinue
-Copy-Item target\release\rustyisland.exe "$env:LOCALAPPDATA\rustyisland-claude\current\" -Force
-explorer "$env:LOCALAPPDATA\rustyisland-claude\current\rustyisland.exe"
+$dir = "$env:LOCALAPPDATA\rustyisland-claude\current"
+& "$dir\rustyisland.exe" --quit
+Start-Sleep -Seconds 2
+Remove-Item "$dir\rustyisland.old*.exe" -ErrorAction SilentlyContinue
+Rename-Item "$dir\rustyisland.exe" "rustyisland.old.$(Get-Date -Format yyyyMMddHHmmss).exe"
+Copy-Item target\release\rustyisland.exe $dir
+explorer "$dir\rustyisland.exe"
 ```
+
+The fourth line clears away the program of the update before, where nothing has it open any more. (Without the
+renaming, the copy fails every now and then with "being used by another process": that was a session's hook.)
 
 To go back to upstream's build, close the island, delete the folder, install rustyisland from the store and open it from
 its card: it writes the sign-in script anew as well.
 
 Checked on Windows 11 with this folder: the first start rewrote the sign-in script to name it, the Run entry's command
-started the island from it, and the lines for a newer build ran as written. Signing out and in again was not part of
+started the island from it, and the lines for a newer build ran as written, also while a session's hooks were at work. Signing out and in again was not part of
 the check, and neither was going back to upstream's build.
 
 ## Moving to a new upstream release
