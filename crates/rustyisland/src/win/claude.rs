@@ -3,9 +3,10 @@
 //! Not in upstream rustyisland: this file belongs to the fork's claude-integration (`docs/claude-integration.md`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
-use island_core::claude::{self, Session};
+use island_core::claude::{self, Session, Switches};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
@@ -36,6 +37,29 @@ const STALE_TMP_SECS: u64 = 60;
 /// the folder is there and only this program makes it, so without this build nothing is written anywhere.
 pub fn dir() -> Option<PathBuf> {
     Some(crate::app::data_dir()?.join("claude"))
+}
+
+/// The switches of the Settings tab as they are now: read from their file once, then changed through `set_switches`.
+static SWITCHES: Mutex<Option<Switches>> = Mutex::new(None);
+
+/// `claude.toml`, beside the island's `settings.toml`.
+fn switches_path() -> Option<PathBuf> {
+    Some(crate::app::data_dir()?.join("claude.toml"))
+}
+
+pub fn switches() -> Switches {
+    let mut kept = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    *kept.get_or_insert_with(|| {
+        let text = switches_path().and_then(|path| std::fs::read_to_string(path).ok());
+        text.map_or_else(Switches::default, |text| Switches::parse(&text))
+    })
+}
+
+pub fn set_switches(switches: Switches) {
+    *SWITCHES.lock().unwrap_or_else(|e| e.into_inner()) = Some(switches);
+    if let Some(path) = switches_path() {
+        let _ = std::fs::write(path, switches.to_toml());
+    }
 }
 
 pub fn spawn(tx: Tx) {
