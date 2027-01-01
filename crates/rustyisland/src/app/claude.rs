@@ -6,7 +6,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use island_core::claude::{Host, Session, State, Switches};
 use island_core::i18n::Arg;
@@ -108,49 +107,28 @@ impl IslandView {
         }
     }
 
-    /// The fork's two switches in the Settings tab, at the right end of the row of tabs: "Claude", whether the island
-    /// shows the sessions at all, and "Popups", whether one that starts to wait or finishes opens a peek. They stand in
-    /// that row because the page has no line to spare: it fills the open island, which is as tall as it gets.
+    /// The fork's switch in the Settings tab: whether the island shows the sessions at all. It stands after the
+    /// switches of the island's own tabs and looks like them, with Claude's mark for its icon, because that row has no
+    /// room for a word: upstream 1.0.6 put its Sound switch at the row's end, where the fork's two switches stood as
+    /// words before. The other one, whether a session's news opens a peek, is in the tab's own header since then.
     pub(super) fn claude_switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.layout.scale;
-        let on = win::claude::switches();
-        div()
-            .ml_auto()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0 * k))
-            .child(self.claude_chip("claude-sessions", "Claude".into(), on.sessions, cx, |s| s.sessions = !s.sessions))
-            // dimmed while it has nothing to act on: no session shown, no popup of one
-            .child(
-                div()
-                    .when(!on.sessions, |d| d.opacity(0.4))
-                    .child(self.claude_chip("claude-popups", self.tr("Popups"), on.popups, cx, |s| s.popups = !s.popups)),
-            )
-    }
-
-    /// A switch in the look of upstream's `chip_c`, a little narrower, and as tall as the tab chips it stands beside. The
-    /// row does not wrap and the page has no line to spare: two wider chips would stick out of the row in the languages
-    /// with a long word for "Tabs", and a taller one would make the page scroll.
-    fn claude_chip(&self, id: &'static str, label: String, on: bool, cx: &mut Context<Self>, change: fn(&mut Switches)) -> impl IntoElement {
-        let k = self.layout.scale;
         let p = self.pal;
+        let on = win::claude::switches().sessions;
         div()
-            .id(id)
-            .flex_none()
-            .px(px(5.0 * k))
+            .id("vis-claude")
+            .px(px(7.0 * k))
             .py(px(3.5 * k))
             .rounded_md()
             .cursor_pointer()
             .bg(rgba(if on { p.chip_on_bg } else { p.chip_off_bg }))
-            .text_color(rgb(if on { p.chip_on_text } else { p.text }))
-            .text_size(px(10.5 * k))
-            .line_height(px(12.5 * k))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.claude_switch(cx, change)))
+            .opacity(if on { 1.0 } else { 0.55 })
+            .child(ring::mark(12.5 * k, if on { p.chip_on_text } else { p.dim }))
+            .on_click(cx.listener(|this, _, _, cx| this.claude_switch(cx, |s| s.sessions = !s.sessions)))
     }
 
-    fn claude_switch(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Switches)) {
+    /// Changes the fork's switches, and has every view follow.
+    pub(super) fn claude_switch(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Switches)) {
         let mut switches = win::claude::switches();
         change(&mut switches);
         win::claude::set_switches(switches);

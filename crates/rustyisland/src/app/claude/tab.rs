@@ -155,9 +155,43 @@ impl IslandView {
         if working > 0 {
             header = header.child(chip(count("{n} working", working), rgba(p.chip_off_bg), p.text));
         }
-        if !sessions.is_empty() {
-            header = header.child(div().ml_auto().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(count("{n} open", sessions.len())));
-        }
+        // At the header's right end: how many sessions there are, and whether their news opens a peek, in the look of
+        // the Notifications tab's own switch for that.
+        let switches = win::claude::switches();
+        let quiet = !switches.popups;
+        header = header.child(
+            div()
+                .ml_auto()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0 * k))
+                .children((!sessions.is_empty()).then(|| div().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(count("{n} open", sessions.len()))))
+                .child(
+                    div()
+                        .id("claude-popups")
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0 * k))
+                        .px(px(6.0 * k))
+                        .py(px(2.5 * k))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgba(if quiet { p.chip_on_bg } else { p.chip_off_bg }))
+                        .text_color(rgb(if quiet { p.chip_on_text } else { p.text }))
+                        .text_size(px(10.5 * k))
+                        .child(Self::icon(if quiet { "icons/bell-off.svg" } else { "icons/bell.svg" }, 10.5 * k, if quiet { p.chip_on_text } else { p.text }))
+                        .child(if quiet { self.tr("Popups off") } else { self.tr("Popups") })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.claude_switch(cx, |s| s.popups = !s.popups);
+                            cx.stop_propagation();
+                        })),
+                )
+        );
+
 
         let mut col = div().flex().flex_col().gap(px(4.0 * k));
         for s in &sessions {
