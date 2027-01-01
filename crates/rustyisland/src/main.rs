@@ -9,6 +9,10 @@ mod win;
 
 #[cfg(windows)]
 fn main() {
+    // claude-integration: started by Claude Code as its hook, the program writes a session's file and ends
+    if win::claude_hook::run() {
+        return;
+    }
     app::run();
     // The OSD watchdog minimized the shell's volume/brightness host; hand it back on the way out.
     win::osd::shutdown();

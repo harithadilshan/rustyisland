@@ -5,6 +5,8 @@ pub mod brightness;
 pub mod calendar;
 // claude-integration: the watcher of Claude Code's session files, this fork's addition (docs/claude-integration.md).
 pub mod claude;
+// claude-integration: the program as Claude Code's hook on Windows.
+pub mod claude_hook;
 pub mod clipboard;
 pub mod devices;
 pub mod cover;
