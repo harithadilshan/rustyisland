@@ -2,14 +2,17 @@
 //! Not in upstream rustyisland: this file belongs to the fork's claude-integration (`docs/claude-integration.md`).
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use island_core::claude::hook::Answer;
 use island_core::claude::{Activity, Ask, Session, State, model_name};
 use island_core::i18n::Arg;
+use island_core::state::{Mode, Tab};
 
-use super::ring::{self, AMBER};
+use super::ring::{self, AMBER, CLAY};
 use crate::app::IslandView;
 use crate::win;
 
@@ -60,6 +63,44 @@ fn clock(secs: u64) -> String {
 }
 
 impl IslandView {
+    /// The tab's icon in the tab bar, drawn as upstream's `tab_icon` draws its own, with Claude's mark in the place of
+    /// an icon of the set. Amber while a session waits: that is seen from every tab. None while the fork's "Claude"
+    /// switch is off, which takes the tab away.
+    pub(in crate::app) fn claude_tab_icon(&self, on_dark_media: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !win::claude::switches().sessions {
+            return None;
+        }
+        let k = self.layout.scale;
+        let on = self.island.tab() == Tab::Claude;
+        let (fg_on, fg_off) = if on_dark_media { (0xf2f2f5, 0xc8c8d2) } else { (self.pal.text, self.pal.dim) };
+        let color = if super::one_waits() {
+            AMBER
+        } else if on {
+            CLAY
+        } else {
+            fg_off
+        };
+        Some(
+            div()
+                .id("tab-claude")
+                .w(px(26.0 * k))
+                .h(px(26.0 * k))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(1.5 * k))
+                .cursor_pointer()
+                .child(ring::mark(14.0 * k, color))
+                .child(div().size(px(3.0 * k)).rounded_full().bg(rgb(if on { fg_on } else { 0x000000 })).opacity(if on { 1.0 } else { 0.0 }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.island.select_tab(Tab::Claude);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// The tab's page: a line that sums the sessions up, and their cards.
     pub(in crate::app) fn claude_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let k = self.layout.scale;
@@ -321,5 +362,28 @@ impl IslandView {
             State::Done => (s.detail.clone(), dim, false),
             State::Idle => (self.tr("Nothing asked yet"), dim, false),
         }
+    }
+
+    /// Keeps the tab drawn anew while something in it moves: a ring that turns or breathes, a time that counts.
+    /// Fifteen pictures a second are enough for a ring; with "Reduce motion" the rings stand still and only the
+    /// times count, once a second. Nothing is asked for while the tab is not on show.
+    pub(in crate::app) fn claude_keep_moving(&mut self, cx: &mut Context<Self>) {
+        /// A wake-up is on its way: one is enough, however often the view is drawn meanwhile.
+        static ON_ITS_WAY: AtomicBool = AtomicBool::new(false);
+        if self.island.mode() != Mode::Open || self.island.tab() != Tab::Claude {
+            return;
+        }
+        let unix = win::unix_now();
+        let moves = super::shown().iter().any(|s| !s.faded(unix) && (s.state == State::Working || s.state.waiting()));
+        if !moves || ON_ITS_WAY.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let pause = Duration::from_millis(if self.settings.reduce_motion { 1000 } else { 66 });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            ON_ITS_WAY.store(false, Ordering::Relaxed);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 }

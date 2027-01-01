@@ -42,6 +42,22 @@ fn one_waits() -> bool {
     win::claude::switches().sessions && current().iter().any(|s| s.state.waiting())
 }
 
+/// Puts the fork's tab among the island's, last before the gear, while the "Claude" switch is on. The tab is not one of
+/// the settings' own (`Settings::ALL_MAIN_TABS`), so upstream's list, its settings file and its tests stay as they are.
+pub(super) fn with_tab(tabs: &mut Vec<Tab>) {
+    // Windows' pictures of the programs a session runs in: asked for once, where waiting holds nothing up
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        let _ = std::thread::Builder::new().name("ri-claude-icons".into()).spawn(|| {
+            win::init_com();
+            ring::load_host_icons();
+        });
+    });
+    if win::claude::switches().sessions {
+        tabs.push(Tab::Claude);
+    }
+}
+
 /// An id for a notification about a session: above every id Windows gives out, and just below the island's own ids
 /// (`island_core::notifications::is_own`). So it is held back like any app's notification (Do Not Disturb, a full
 /// screen, a focus session, "Popups off"), which the island's own are not.
@@ -78,10 +94,9 @@ impl IslandView {
             self.island.close();
             self.peek.retarget(now, 0.0, Spring::SNAP);
         }
-        // The closed island says that a session waits. Opened, it shows which one and what it asks: the list is in
-        // the Notifications tab, where a peek lands too.
-        if alerts.iter().any(|s| s.state.waiting()) && self.island.mode() != Mode::Open && self.settings.tab_shown(Tab::Notifications) {
-            self.island.select_tab(Tab::Notifications);
+        // The closed island says that a session waits. Opened, it shows which one and what it asks: on the fork's tab.
+        if alerts.iter().any(|s| s.state.waiting()) && self.island.mode() != Mode::Open {
+            self.island.select_tab(Tab::Claude);
         }
         // One view tells all of them, with a notification that every monitor's island peeks. With the popups switched
         // off it is listed without a peek and without a sound, and the session's row still gets its dot.
@@ -141,6 +156,11 @@ impl IslandView {
         let mut switches = win::claude::switches();
         change(&mut switches);
         win::claude::set_switches(switches);
+        // the tab comes and goes with the "Claude" switch
+        let mut tabs = self.settings.tabs();
+        with_tab(&mut tabs);
+        tabs.push(Tab::Settings);
+        self.island.set_available(&tabs);
         // every monitor's view takes the sessions anew, to show them or to drop them
         let sessions = current().clone();
         let _ = self.tx.send(Event::Claude { sessions, alerts: Vec::new() });
@@ -170,16 +190,18 @@ impl IslandView {
         self.feed.items().any(|n| n.aumid.strip_prefix(SOURCE) == Some(id))
     }
 
-    /// How many rows the Notifications tab lists while there are sessions, for the height of the open island: the
-    /// sessions and the other notifications. None leaves the count to upstream.
+    /// How many rows the open island lists, for its height, where that is the fork's to say: the cards of the fork's
+    /// tab, and in the Notifications tab the notifications without those that stand for a session (they are in the
+    /// feed for their peek; the session's card says the same). None leaves the count to upstream.
     pub(super) fn claude_tab_rows(&self) -> Option<usize> {
-        let sessions = if win::claude::switches().sessions { current().len() } else { 0 };
-        if self.island.tab() != Tab::Notifications || sessions == 0 {
-            return None;
+        match self.island.tab() {
+            // in units of a plain card and the gap below it
+            Tab::Claude => Some(((tab::height(&shown(), win::unix_now()) / 50.0).ceil() as usize).max(1)),
+            Tab::Notifications if self.feed.items().any(Self::claude_notif) => {
+                Some(self.feed.items().filter(|n| !Self::claude_notif(n)).count().max(1))
+            }
+            _ => None,
         }
-        // with nothing in the feed, upstream's line that says so stands below the sessions
-        let below = if self.feed.is_empty() { 1 } else { self.feed.items().filter(|n| !Self::claude_notif(n)).count() };
-        Some(sessions + below)
     }
 
     /// The sessions as the first rows of the Notifications tab's list.
