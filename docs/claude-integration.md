@@ -283,8 +283,10 @@ ends.
 
 **Checked with** Claude Code 2.1.358 in WSL 2, in sessions without a terminal that a program drove over the
 `stream-json` protocol and whose permission requests it answered: allowed, refused, asked a question, interrupted.
-Not checked: the permission prompt of the terminal, and a session inside Visual Studio Code. `StopFailure`,
-`PermissionDenied` and `PostToolUseFailure` are in the table by Claude Code's documentation; they did not come up.
+Also in one session of the Visual Studio Code extension: its start, a prompt, a question that was asked and answered,
+and the end of each answer came to the island as `idle`, `working`, `waiting_question` and `done`. Not checked: a
+permission prompt answered by a person, in the terminal or in Visual Studio Code. `StopFailure`, `PermissionDenied` and
+`PostToolUseFailure` are in the table by Claude Code's documentation; they did not come up.
 
 ## Claude Code on Windows
 
