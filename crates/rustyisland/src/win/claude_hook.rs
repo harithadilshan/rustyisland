@@ -6,7 +6,8 @@
 //! Whatever goes wrong here ends in silence: a hook that fails or talks would disturb the session it only watches.
 //!
 //! The program also puts itself into Claude Code's settings as that hook, and takes itself out:
-//! `rustyisland.exe claude-install [--remove]`.
+//! `rustyisland.exe claude-install [--remove]`. And it installs the hook for the sessions inside WSL, which is a script
+//! that it carries with it.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -119,6 +120,93 @@ pub fn register(remove: bool) -> Result<String, String> {
     }
     let as_it_was = if kept.exists() { format!(" (as it was: {})", kept.display().to_string().trim_start_matches(r"\\?\")) } else { String::new() };
     Ok(if remove { format!("the hook is out of {shown}{as_it_was}") } else { format!("the hook is in {shown}{as_it_was}{left_out}") })
+}
+
+/// Whether Claude Code's settings on Windows name this very program as the hook.
+pub fn registered() -> bool {
+    let named = config_dir().and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok()).and_then(|text| setup::registered(&text));
+    let this = std::env::current_exe().ok();
+    match (named, this) {
+        (Some(named), Some(this)) => Path::new(&named) == this || named.eq_ignore_ascii_case(&this.to_string_lossy()),
+        _ => false,
+    }
+}
+
+/// Whether this PC has WSL at all: Windows' own program for it is there. Looked up once.
+pub fn has_wsl() -> bool {
+    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *THERE.get_or_init(|| wsl_exe().is_some_and(|exe| exe.exists()))
+}
+
+fn wsl_exe() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join("wsl.exe"))
+}
+
+/// Installs the hook for the sessions that run inside WSL, in its default distribution: the hook and its installer
+/// are unpacked there and the installer is run, for the folder this island reads. That starts WSL if it is not
+/// running, and can take a while then. Says what the installer said last, or why there is no hook now.
+pub fn register_wsl() -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const HOOK: &str = include_str!("../../../../claude-hooks/state.sh");
+    const INSTALLER: &str = include_str!("../../../../claude-hooks/install.sh");
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// Starting WSL from nothing takes ten seconds or so; far beyond that it will not come.
+    const PATIENCE: Duration = Duration::from_secs(90);
+
+    let folder = super::claude::dir().and_then(|path| path.to_str().map(str::to_string)).ok_or("the island's own folder is not known")?;
+    let script = setup::wsl_script(HOOK, INSTALLER, &folder).ok_or("the hook cannot be sent to WSL as it is")?;
+    let exe = wsl_exe().filter(|exe| exe.exists()).ok_or("WSL is not on this PC")?;
+    // `-e`: the program as it stands, with no shell of the distribution's in between to read the line its own way
+    let mut child = Command::new(exe)
+        .args(["-e", "sh", "-s"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("WSL could not be started ({e})"))?;
+    // Each pipe has a thread of its own: a program that waits to be read while it is being written to would wait for ever.
+    let mut stdin = child.stdin.take();
+    let fed = std::thread::spawn(move || stdin.take().map(|mut pipe| pipe.write_all(script.as_bytes())));
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                return Err("WSL did not answer".into());
+            }
+        }
+    };
+    let _ = fed.join();
+    // the script's lines are UTF-8; what WSL itself has to say comes in Windows' two-byte letters
+    let text = |bytes: Vec<u8>| {
+        if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).filter(|byte| **byte == 0).count() * 4 > bytes.len() {
+            String::from_utf16_lossy(&bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>())
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    };
+    let last = |text: String| text.lines().map(str::trim).filter(|line| !line.is_empty()).next_back().map(str::to_string);
+    let (out, err) = (last(text(out.join().unwrap_or_default())), last(text(err.join().unwrap_or_default())));
+    if status.success() {
+        Ok(out.unwrap_or_else(|| "the hook is installed".into()))
+    } else {
+        Err(err.or(out).unwrap_or_else(|| "the installer did not finish".into()))
+    }
 }
 
 /// The versions of Claude Code on this PC that read the Windows user's settings: the `claude` command, and the copies
