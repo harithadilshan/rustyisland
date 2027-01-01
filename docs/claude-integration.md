@@ -296,9 +296,18 @@ The installer copies the hook to `~/.claude/hooks/rustyisland-state.sh` and adds
 `PreToolUse` and `PostToolBatch`, that Claude Code runs in the background and does not wait for (`"async": true`). The
 entry for `PermissionRequest` may run for an hour, because the hook can wait there for the island's answer; the others
 have five seconds. Other hooks and settings stay as they are and keep their order; only the layout of the file changes,
-because `jq` writes it anew. The file as it was is kept beside it as `settings.json.before-rustyisland`. Installing a
-second time changes nothing, and the entries of an earlier build of this fork are replaced. `--remove` takes out the
-entries that run this hook and no others, and deletes the hook and what it keeps in memory.
+because `jq` writes it anew. The file as it was before the hook came is kept beside it as
+`settings.json.before-rustyisland`, and a later update does not write over that copy. Installing a second time changes
+nothing, and the entries of an earlier build of this fork are replaced. `--remove` takes out the entries that run this
+hook and no others, and deletes the hook and what it keeps in memory.
+
+**One entry is not always written.** Claude Code 2.1.319 does not know the event `Interrupt`: with an entry for it in
+the settings, it stops at its start in a terminal with a "Settings Warning" that has to be confirmed. 2.1.358 takes the
+entry. All the Claude Code programs on one side read the same settings and can be of different versions, so the
+installer asks `claude --version` and reads the version in the name of each folder of the Visual Studio Code extension
+(`~/.vscode-server/extensions/anthropic.claude-code-<version>-...`), and writes the `Interrupt` entry only when it
+found at least one and every one is 2.1.358 or later. It says when it leaves the entry out; run it again after an
+update of Claude Code. Without the entry, a turn you interrupt shows as at work until the session's next prompt.
 
 The island's folder is found by asking Windows for `%APPDATA%`. For a portable rustyfiles, name it, as a Windows path or
 a WSL path:
@@ -325,7 +334,7 @@ temporary folder.
 | `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` of the call that waited, `PostToolBatch` of its batch | `working` | the prompt again |
 | `Stop` | `done` | the first line of the answer |
 | `StopFailure` | `done` | the error |
-| `Interrupt` | `idle` | |
+| `Interrupt`, where Claude Code knows the event | `idle` | |
 | `SessionEnd` | the file is deleted | |
 
 "The first line" is the first line that has text and is not a markdown heading, without its markup. A tool call that
@@ -383,6 +392,9 @@ came and the last count of the context. It goes when the session ends.
 - A session that is killed says nothing. Its file stays until it expires (see "Ageing") or you take it off the list.
 - A session without a window (`claude -p` in a script) is a session too: it is listed while it runs, and its "done"
   goes when its process ends.
+- Claude Code hands its own notices to a session as prompts, the result of a background task for one. Such a prompt
+  starts a turn like any other, and the time counts anew; the line of the session's last real prompt stays.
+- A subagent's tools are the session's tools to a hook: while one runs, the file names the subagent's model.
 
 **Checked with** Claude Code 2.1.358 in WSL 2, in sessions without a terminal that a program drove over the
 `stream-json` protocol and whose permission requests it answered: allowed, refused, asked a question, interrupted.
@@ -400,6 +412,10 @@ about Claude Code on the way: it sends the program its prompt before the hook ha
 decision at once; and it does not stop a hook whose answer it no longer needs, which is why the hook watches for that
 itself. Not checked: any of this with a person answering in Visual Studio Code or in the desktop app; what those two
 do on their screens when a hook decides; and a session's title, since the test sessions only had derived names.
+
+The installer was then run for real over an install of an earlier build: fourteen entries in the place of twelve, the
+other hook and every other setting as they were, and the copy of the settings from before the first install left
+alone. Not checked since: a session in Visual Studio Code or in a terminal in WSL with the new hook.
 
 ## Claude Code on Windows
 
@@ -429,7 +445,15 @@ Ten of the twelve run in the background (`"async": true`): Claude Code does not 
 session no time. The entry for `PermissionRequest` is waited for, for up to an hour, because the hook may answer the
 request; the one for `SessionEnd` is waited for because a session that is ending would not let a background hook
 finish. Everything else in the settings keeps its value and its place, down to the order of the keys, and the file as
-it was is kept beside it as `settings.json.before-rustyisland`. Installing a second time changes nothing.
+it was before the hook came is kept beside it as `settings.json.before-rustyisland`. Installing a second time changes
+nothing.
+
+The entry for `Interrupt` is left out where an older Claude Code would stop over it, as the installer for WSL does it
+(see "One entry is not always written" under "The hook"). On Windows the versions looked at are the `claude` command's,
+the ones in the names of the extension's folders
+(`%USERPROFILE%\.vscode\extensions\anthropic.claude-code-<version>-...`) and of the desktop app's own copies
+(`%LOCALAPPDATA%\Claude-Data\...\claude-code\<version>`). The program says which version made it leave the entry
+out; then eleven entries are written and not twelve.
 
 These settings are read by Claude Code in a terminal, by the extension of Visual Studio Code for a folder on Windows,
 and by the Claude desktop app for its local sessions. One install serves the three.
@@ -467,10 +491,17 @@ through the `answers` folder and another denied, each applied within 0.2 seconds
 instead was `working` again 0.25 seconds later. No hook was left running. That version of Claude Code gives its hooks
 no model, so the files named none. `claude-install` was run on a made-up settings folder: it added the twelve entries
 behind another hook that stood there, changed nothing the second time, and `--remove` gave back what the settings had
-said, keys in their order. Not checked: `claude-install` on a real settings file; a session in a terminal, in the
-extension of Visual Studio Code or in the desktop app, with this hook and a person answering (in a session of the
-desktop app a hook of another kind, a shell line in the project's settings, was seen to run); and the entries following
-the island to another folder.
+said, keys in their order.
+
+Then for real, on the PC this was written on. `claude-install` wrote its entries into the Windows user's settings and
+left everything else as it was. A session of the desktop app (Claude Code 2.1.358) that was already running took the
+hook up without being started again, and came to the island with its title, its model and mode, and each tool at work.
+A session in a terminal (Claude Code 2.1.319), started with a prompt, stopped at first over the entry for `Interrupt`:
+that is how the rule for that entry came about. With eleven entries it started as it always had, and came as `idle`,
+`working` with its prompt, the tool it read a file with, and `done`; closing its terminal left its file behind, as a
+session that is killed does. Not checked: a session of the extension of Visual Studio Code on a Windows folder; a
+request answered in the island by a person, in any real window; and the entries following the island to another
+folder.
 
 ## The icons
 
