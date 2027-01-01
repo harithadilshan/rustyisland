@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use island_core::claude::{Session, State, Switches};
+use island_core::claude::{Host, Session, State, Switches};
 use island_core::i18n::Arg;
 use island_core::motion::Spring;
 use island_core::notifications::Notif;
@@ -204,8 +204,10 @@ impl IslandView {
         }
     }
 
-    /// A click on a session, in the list, on its peek or on the closed island: the editor window of its project comes
-    /// to the front, and the island gets out of its way. False when no such window is found.
+    /// A click on a session, in the list, on its card where the island peeks or on the closed island: the window it
+    /// runs in comes to the front, and the island gets out of its way. That is the editor's window of its project; for
+    /// a session in a terminal the terminal's, and for one in the Claude desktop app the app's. False when no such
+    /// window is found.
     fn claude_open(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         // looked at: its news is none any more
         let news: Vec<u32> = self.feed.items().filter(|n| n.aumid.strip_prefix(SOURCE) == Some(id)).map(|n| n.id).collect();
@@ -213,7 +215,12 @@ impl IslandView {
             self.feed.remove(n);
         }
         let session = current().iter().find(|s| s.id == id).cloned();
-        let found = session.is_some_and(|s| win::claude::focus_editor(&s.project, &s.source));
+        let found = session.is_some_and(|s| match s.host {
+            Host::Desktop => win::claude::focus_desktop_app(),
+            // a terminal inside the editor is found by the editor's title
+            Host::Terminal => win::claude::focus_editor(&s.project, &s.source) || win::claude::focus_terminal(),
+            Host::VsCode | Host::Unknown => win::claude::focus_editor(&s.project, &s.source),
+        });
         // a peek has been answered by the click whether or not there is a window to show
         if found || self.island.mode() == Mode::Peek {
             let now = self.now();
