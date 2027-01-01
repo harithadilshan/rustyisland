@@ -20,7 +20,7 @@ where the new code has to be hooked in.
 | Folder watcher: the island reads the state files and logs what changes | done |
 | Peek when a session starts to wait or finishes | done |
 | The closed island keeps showing a waiting session | done |
-| Session list | not yet |
+| Session list in the Notifications tab; a click goes to the session's editor window | done |
 | Hooks for Claude Code in WSL and on Windows, with their installer | not yet |
 | Switches in Settings | not yet |
 
@@ -28,13 +28,12 @@ where the new code has to be hooked in.
 
 **A peek** when a session starts to wait for you or finishes: the island opens its notification card for a few seconds,
 with "*project* needs permission", "*project* has a question" or "*project* is done" and one line of detail (the
-command, the question, the start of the answer). It is an entry in the island's Notifications tab like any other, with
-two differences: each session has at most one, and it leaves by itself once the session moves on (you answered, it
-works again, it ended).
+command, the question, the start of the answer). A click on the card goes to the session's editor window, as a click in
+the list does.
 
 These peeks follow the island's rules for notifications. Windows' Do Not Disturb, an app in full screen, a running focus
-session and "Popups off" hold the peek back, and an island that is open at that moment does not peek either; the entry
-is still listed. What was already waiting when the island started is not announced again.
+session and "Popups off" hold the peek back, and an island that is open at that moment does not peek either. What was
+already waiting when the island started is not announced again.
 
 **A line in the closed island** for as long as a session waits for you: "*project* needs permission" or "*project* has
 a question", with "+2" behind it when two more wait. It names the session that has waited longest, and it stays until
@@ -46,12 +45,31 @@ hidden, over a maximized window and with "Always hide" on, and the island hides 
 over an app in full screen, as the island does. Do Not Disturb holds back the peek, not this line, which makes no sound
 and does not move.
 
+**The list** of all sessions, in the island's Notifications tab above the notifications. One row for each session: what
+it is doing ("*project* needs permission", "has a question", "is done", "is working", "is idle"), the line of detail,
+and for how long. The order is the one under "Order of the list" below; a session that waits has a coloured badge, an
+old one is dimmed. While a session waits, the island opens on this tab.
+
+- **A click on a row** brings the editor window of that project to the front and closes the island. The window is
+  found by its title, see "The editor window" below. Where there is none, nothing happens.
+- **The X of a row** takes the session off the list: it deletes the session's state file. That is for the session that
+  died without saying so and would stay until it expires. A session that is alive comes back with its next change.
+- **A dot** beside the time marks news you have not looked at: the session began to wait or finished, and you have
+  neither clicked it nor its peek. "Clear all" takes the dots away together with the notifications.
+
+A session's peek is not listed a second time among the notifications; its row says the same, for as long as it is true.
+
+The list is a part of the Notifications tab and not a tab of its own: a new tab needs changes in about ten places of
+four upstream files (the list of tabs and its tests, the tab's key in the settings, its height, its icon in two
+places), and those are the places that change when upstream adds a tab. The price: with the Notifications tab hidden
+in Settings, the list is hidden too.
+
 ## The fork's own files
 
 | File | What it is |
 | --- | --- |
-| `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told. Unit-tested. |
-| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. |
+| `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor. Unit-tested. |
+| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. And what a click does: delete a session's file, bring its editor window to the front. |
 | `crates/rustyisland/src/app/claude.rs` | The view's share: what the island shows of the sessions. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
 | `docs/claude-integration.md` | This file. |
 
@@ -72,6 +90,9 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/app.rs` | an early return at the top of `open_notif` | a click on a session's notification must not go to upstream's "start the app that sent it" |
 | `crates/rustyisland/src/app.rs` | an early `return true` at the top of `mini_active` | a waiting session keeps the closed island in its wider shape, and on screen where it is hidden |
 | `crates/rustyisland/src/app.rs` | one `else if` arm in `render`, before the arm that draws the closed island's contents | draws the waiting session there in the place of upstream's contents |
+| `crates/rustyisland/src/app.rs` | one call in `notifications_body`, before the loop over the notifications | puts the session rows at the top of the tab's list |
+| `crates/rustyisland/src/app.rs` | a `continue` at the top of that loop | a session's notification is not listed a second time under its row |
+| `crates/rustyisland/src/app.rs` | an early return at the top of `rows_in_tab` | the height of the open island counts the session rows |
 
 ## The state files
 
@@ -132,6 +153,20 @@ When a session ends, its hook deletes the file.
 
 The sessions that wait for you come first, the one that has waited longest on top. Then the finished ones, the working
 ones and the idle ones, each group with the latest on top. Sessions that have faded come last.
+
+## The editor window
+
+A click on a session looks for the window to bring to the front among the windows on the desktop, by title, from the
+one used last to the one used longest ago:
+
+- A session from WSL (`source` is `wsl:Ubuntu`) belongs to the window whose title has "*project* [WSL: Ubuntu]" as a
+  part between its " - ". That is how Visual Studio Code, and the editors built on it, name a folder opened in WSL:
+  "main.rs - api-server [WSL: Ubuntu] - Visual Studio Code".
+- Any other session belongs to a window of Visual Studio Code whose title has the project as such a part:
+  "main.rs - api-server - Visual Studio Code".
+
+Upper and lower case do not matter. No window is found for a session in a plain terminal, for a workspace of several
+folders (its window is named after the workspace), and where `window.title` has been set to something else.
 
 ## Ageing
 
