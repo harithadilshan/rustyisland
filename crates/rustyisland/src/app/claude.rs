@@ -38,11 +38,6 @@ fn shown() -> Vec<Session> {
     if win::claude::switches().sessions { current().clone() } else { Vec::new() }
 }
 
-/// Whether one of the sessions the island shows waits for the user.
-fn one_waits() -> bool {
-    win::claude::switches().sessions && current().iter().any(|s| s.state.waiting())
-}
-
 /// Puts the fork's tab among the island's, last before the gear, while the "Claude" switch is on. The tab is not one of
 /// the settings' own (`Settings::ALL_MAIN_TABS`), so upstream's list, its settings file and its tests stay as they are.
 pub(super) fn with_tab(tabs: &mut Vec<Tab>) {
@@ -231,13 +226,6 @@ impl IslandView {
         }
         cx.notify();
         found
-    }
-
-    /// Whether the closed island is to show a waiting session now: as long as one waits. It comes up over a maximized
-    /// window and with "Always hide" too, which is the point of it, but not over a program in full screen, where the
-    /// user's switch keeps the island away.
-    pub(super) fn claude_waiting_shown(&self) -> bool {
-        !self.island.hidden_by_fullscreen() && one_waits()
     }
 
     /// What of the sessions the closed island shows now: the one that has waited longest, with how many more wait. Or,
