@@ -18,11 +18,23 @@ where the new code has to be hooked in.
 | --- | --- |
 | Session model, state file format, ordering, ageing (`island-core`) | done |
 | Folder watcher: the island reads the state files and logs what changes | done |
-| Peek when a session starts to wait or finishes | not yet |
+| Peek when a session starts to wait or finishes | done |
 | The closed island keeps showing a waiting session | not yet |
 | Session list | not yet |
 | Hooks for Claude Code in WSL and on Windows, with their installer | not yet |
 | Switches in Settings | not yet |
+
+## What you see
+
+**A peek** when a session starts to wait for you or finishes: the island opens its notification card for a few seconds,
+with "*project* needs permission", "*project* has a question" or "*project* is done" and one line of detail (the
+command, the question, the start of the answer). It is an entry in the island's Notifications tab like any other, with
+two differences: each session has at most one, and it leaves by itself once the session moves on (you answered, it
+works again, it ended).
+
+These peeks follow the island's rules for notifications. Windows' Do Not Disturb, an app in full screen, a running focus
+session and "Popups off" hold the peek back, and an island that is open at that moment does not peek either; the entry
+is still listed. What was already waiting when the island started is not announced again.
 
 ## The fork's own files
 
@@ -30,6 +42,7 @@ where the new code has to be hooked in.
 | --- | --- |
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told. Unit-tested. |
 | `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. |
+| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island shows of the sessions. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
 | `docs/claude-integration.md` | This file. |
 
 ## Upstream files the fork touches
@@ -44,7 +57,9 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/win/mod.rs` | the `Claude` variant of `Event` | what the watcher sends to the views |
 | `crates/rustyisland/src/win/mod.rs` | one arm in `kept` | a view opened later (a monitor plugged in) gets the sessions too |
 | `crates/rustyisland/src/app.rs` | one `win::claude::spawn` call in `run` | starts the watcher beside upstream's |
-| `crates/rustyisland/src/app.rs` | one arm in `drain` | the `match` over `Event` has no catch-all arm, so a new variant needs one |
+| `crates/rustyisland/src/app.rs` | one arm in `drain` | hands the watcher's news to the view (the `match` over `Event` has no catch-all arm, so the new variant needs one) |
+| `crates/rustyisland/src/app.rs` | one `mod claude;` line | makes `app/claude.rs` part of the crate |
+| `crates/rustyisland/src/app.rs` | an early return at the top of `open_notif` | a click on a session's notification must not go to upstream's "start the app that sent it" |
 
 ## The state files
 
