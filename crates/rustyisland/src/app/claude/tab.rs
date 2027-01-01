@@ -14,9 +14,10 @@ use island_core::claude::{Activity, Ask, Session, State, model_name};
 use island_core::i18n::Arg;
 use island_core::state::{Mode, Tab};
 
-use super::ring::{self, AMBER, CLAY};
+use super::ring::{self, AMBER, CLAY, GREEN};
 use crate::app::IslandView;
-use crate::win;
+use crate::win::claude::{Link, Place};
+use crate::win::{self, Event};
 
 thread_local! {
     /// How far the list is scrolled. Kept here and not in the view: the view is upstream's, and gets no new field.
@@ -73,10 +74,18 @@ pub(super) fn ask_height(target: &str) -> f32 {
     if code > 0.0 { code + 5.0 + BUTTONS } else { BUTTONS }
 }
 
+/// How tall a line of the empty tab is that connects Claude Code in one place.
+const CONNECT: f32 = 20.0;
+
 /// How tall the cards are together, in design px: for the height of the open island.
 pub(super) fn height(sessions: &[Session], unix: u64) -> f32 {
     let card = |s: &Session| if s.answerable(unix) { 46.0 + 5.0 + ask_height(&s.target) + 2.0 } else { 46.0 };
     let limits = if win::claude::usage().is_some() { 5.0 + LIMITS } else { 0.0 };
+    if sessions.is_empty() {
+        // the two lines that say so, and a line for each place Claude Code can be connected in
+        let places = if win::claude_hook::has_wsl() { 2.0 } else { 1.0 };
+        return 12.0 + 20.0 + 17.0 + (CONNECT + 3.0) * places + 3.0 + limits;
+    }
     sessions.iter().map(card).sum::<f32>() + 4.0 * sessions.len().saturating_sub(1) as f32 + limits
 }
 
@@ -157,18 +166,57 @@ impl IslandView {
         if sessions.is_empty() {
             col = col.child(
                 div()
-                    .p(px(8.0 * k))
+                    .p(px(6.0 * k))
                     .flex()
                     .flex_col()
                     .gap(px(3.0 * k))
                     .text_size(px(12.0 * k))
                     .text_color(rgb(p.dim))
                     .child(self.tr("No Claude Code session is open"))
-                    .child(div().text_size(px(10.5 * k)).child(self.tr("Sessions show up here once Claude Code's hook is installed"))),
+                    .child(div().text_size(px(10.5 * k)).child(self.tr("Sessions show up here once Claude Code is connected:")))
+                    .child(self.claude_connect(Place::Windows, self.tr("Claude Code on Windows"), cx))
+                    .children(win::claude_hook::has_wsl().then(|| self.claude_connect(Place::Wsl, self.tr("Claude Code in WSL"), cx))),
             );
         }
         let list = SCROLL.with(|handle| self.scrolled("claude-list", handle, col));
         div().flex_1().min_h(px(0.0)).flex().flex_col().gap(px(5.0 * k)).child(header).child(list).children(self.claude_limits(unix)).into_any_element()
+    }
+
+    /// A line of the empty tab for one of the places Claude Code runs in: whether its hook is in place, and a button
+    /// that installs it. The installer's own last words stand there where it did not get through.
+    fn claude_connect(&self, place: Place, label: String, cx: &mut Context<Self>) -> Div {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let small = |text: String, color: u32| div().min_w(px(0.0)).text_size(px(10.5 * k)).line_height(px(16.0 * k)).text_color(rgb(color)).truncate().child(text);
+        let button = |label: String| {
+            div()
+                .id(if place == Place::Wsl { "claude-connect-wsl" } else { "claude-connect-windows" })
+                .flex_none()
+                .px(px(9.0 * k))
+                .rounded_lg()
+                .cursor_pointer()
+                .text_size(px(10.5 * k))
+                .line_height(px(18.0 * k))
+                .bg(rgba(p.chip_on_bg))
+                .text_color(rgb(p.chip_on_text))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // every view shows how it went: the watcher's own event makes them draw anew
+                    let tx = this.tx.clone();
+                    win::claude::connect(place, move || {
+                        let _ = tx.send(Event::Claude { sessions: super::current().clone(), alerts: Vec::new() });
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        };
+        let row = div().h(px(CONNECT * k)).flex().flex_row().items_center().gap(px(8.0 * k)).child(div().flex_none().text_size(px(11.5 * k)).text_color(rgb(p.text)).child(label));
+        match win::claude::link(place) {
+            Link::On => row.child(small(self.tr("Connected"), GREEN)),
+            Link::Busy => row.child(small(self.tr("Connecting…"), p.dim)),
+            Link::Off => row.child(div().flex_1()).child(button(self.tr("Connect"))),
+            Link::Failed(said) => row.child(small(said, AMBER).flex_1()).child(button(self.tr("Try again"))),
+        }
     }
 
     /// How much of the plan is used, in one line below the cards: the five hours and the week, each with a bar, its
