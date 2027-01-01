@@ -543,6 +543,8 @@ pub fn run() {
             win::sysinfo::spawn(events.clone());
             win::lockkeys::spawn(events.clone());
             win::calendar::spawn(events.clone());
+            // claude-integration: the watcher of Claude Code's session files
+            win::claude::spawn(events.clone());
             win::osd::spawn();
             win::devices::spawn(events.clone());
             let media_cmd = win::media::spawn(events.clone());
@@ -1926,6 +1928,8 @@ impl IslandView {
                     self.cal_has_feeds = has_feeds;
                     self.cal_events = occurrences;
                 }
+                // claude-integration: the sessions are watched; the view does not show them yet
+                Event::Claude { sessions: _sessions, alerts: _alerts } => {}
                 Event::ToastAccess(ok) => self.toast_access = Some(ok),
                 Event::Devices(found) => self.devices = found,
                 Event::Menu(choice) => {
