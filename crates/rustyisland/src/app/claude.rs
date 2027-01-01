@@ -20,6 +20,7 @@ use crate::win::{self, Event};
 
 mod ring;
 mod tab;
+mod toast;
 
 /// Marks a notification in the feed as a session's, in the place of an app's id; the session's id follows it.
 const SOURCE: &str = "rustyisland.claude:";

@@ -43,17 +43,35 @@ fn send(ask: &str, answer: Answer) {
     sent.drain(..extra);
 }
 
+/// How tall a line of a command is set, and the row of the buttons below it, in design px.
+const CODE_LINE: f32 = 15.0;
+const BUTTONS: f32 = 22.0;
+
 /// The lines of a command as a card shows them, and whether that is the whole of it. A request that names nothing
 /// (a tool the hook knows no words for) is not whole either: there is nothing to read.
-fn ask_lines(target: &str) -> (Vec<&str>, bool) {
+pub(super) fn ask_lines(target: &str) -> (Vec<&str>, bool) {
     let lines: Vec<&str> = target.lines().collect();
     let whole = !lines.is_empty() && lines.len() <= ASK_LINES && lines.iter().all(|line| line.chars().count() <= ASK_LINE) && !target.ends_with('…');
     (lines.into_iter().take(ASK_LINES).collect(), whole)
 }
 
+/// How tall a command is as a card sets it, in design px. Nothing where the request names nothing.
+pub(super) fn code_height(target: &str) -> f32 {
+    match ask_lines(target).0.len() {
+        0 => 0.0,
+        lines => 10.0 + CODE_LINE * lines as f32,
+    }
+}
+
+/// How tall a request is in a card: the command, and the buttons below it.
+pub(super) fn ask_height(target: &str) -> f32 {
+    let code = code_height(target);
+    if code > 0.0 { code + 5.0 + BUTTONS } else { BUTTONS }
+}
+
 /// How tall the cards are together, in design px: for the height of the open island.
 pub(super) fn height(sessions: &[Session], unix: u64) -> f32 {
-    let card = |s: &Session| if s.answerable(unix) { 112.0 + 14.0 * (ask_lines(&s.target).0.len().max(1) - 1) as f32 } else { 46.0 };
+    let card = |s: &Session| if s.answerable(unix) { 46.0 + 5.0 + ask_height(&s.target) + 2.0 } else { 46.0 };
     sessions.iter().map(card).sum::<f32>() + 4.0 * sessions.len().saturating_sub(1) as f32
 }
 
@@ -279,24 +297,11 @@ impl IslandView {
     /// The request of a card, where the island may answer it: what is asked, as it was written, and the buttons. A
     /// command that does not fit the card is not allowed from it: the card then sends the user to the session's
     /// window, where all of it can be read. To deny is safe either way.
-    fn claude_ask(&self, s: &Session, ask: &Ask, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn claude_ask(&self, s: &Session, ask: &Ask, cx: &mut Context<Self>) -> AnyElement {
         let k = self.layout.scale;
         let p = self.pal;
-        let (lines, whole) = ask_lines(&s.target);
-        let mut code = div()
-            .flex()
-            .flex_col()
-            .rounded(px(7.0 * k))
-            .px(px(8.0 * k))
-            .py(px(5.0 * k))
-            .bg(rgba(0x00000048))
-            .font_family(self.mono_font.clone())
-            .text_size(px(11.0 * k))
-            .text_color(rgb(p.text));
-        for line in lines {
-            code = code.child(div().truncate().child(line.to_string()));
-        }
-        let note = |text: String| div().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(text);
+        let whole = ask_lines(&s.target).1;
+        let note = |text: String| div().text_size(px(10.5 * k)).line_height(px(14.0 * k)).text_color(rgb(p.dim)).truncate().child(text);
         let button = |what: &str, label: String, strong: bool, answer: Answer| {
             let id = ask.id.clone();
             div()
@@ -307,6 +312,7 @@ impl IslandView {
                 .rounded_lg()
                 .cursor_pointer()
                 .text_size(px(11.0 * k))
+                .line_height(px((BUTTONS - 6.0) * k))
                 .bg(rgba(if strong { p.chip_on_bg } else { p.chip_off_bg }))
                 .text_color(rgb(if strong { p.chip_on_text } else { p.text }))
                 .child(label)
@@ -316,7 +322,7 @@ impl IslandView {
                     cx.notify();
                 }))
         };
-        let mut buttons = div().flex().flex_row().items_center().gap(px(6.0 * k));
+        let mut buttons = div().h(px(BUTTONS * k)).flex_none().flex().flex_row().items_center().gap(px(6.0 * k));
         buttons = match sent(&ask.id) {
             Some(Answer::Allow) => buttons.child(note(self.tr("Allowed"))),
             Some(Answer::Deny) => buttons.child(note(self.tr("Denied"))),
@@ -324,7 +330,27 @@ impl IslandView {
             None if s.target.is_empty() => buttons.child(button("deny", self.tr("Deny"), false, Answer::Deny)).child(note(self.tr("Open it to see what it asks"))),
             None => buttons.child(button("deny", self.tr("Deny"), false, Answer::Deny)).child(note(self.tr("Open it to read all of the command"))),
         };
-        div().flex().flex_col().gap(px(5.0 * k)).children((!s.target.is_empty()).then_some(code)).child(buttons).into_any_element()
+        div().flex().flex_col().gap(px(5.0 * k)).children((!s.target.is_empty()).then(|| self.claude_code(s))).child(buttons).into_any_element()
+    }
+
+    /// What a session asks to do, as it was written: the first lines of it, in the fixed-width font.
+    pub(super) fn claude_code(&self, s: &Session) -> Div {
+        let k = self.layout.scale;
+        let mut code = div()
+            .flex()
+            .flex_col()
+            .rounded(px(7.0 * k))
+            .px(px(8.0 * k))
+            .py(px(5.0 * k))
+            .bg(rgba(0x00000048))
+            .font_family(self.mono_font.clone())
+            .text_size(px(11.0 * k))
+            .line_height(px(CODE_LINE * k))
+            .text_color(rgb(self.pal.text));
+        for line in ask_lines(&s.target).0 {
+            code = code.child(div().truncate().child(line.to_string()));
+        }
+        code
     }
 
     /// A card's second line, its colour, and whether it is a command to be set in the fixed-width font.
@@ -360,9 +386,9 @@ impl IslandView {
     }
 
     /// Keeps the island drawn anew while something of the fork's moves on it: a ring that turns or breathes, a time
-    /// that counts; in the tab and on the closed island. Fifteen pictures a second are enough for a ring; with "Reduce
-    /// motion" the rings stand still and only the times count, once a second. Nothing is asked for while none of it is
-    /// on show.
+    /// that counts; in the tab, on a session's card where the island peeks, and on the closed island. Fifteen pictures
+    /// a second are enough for a ring; with "Reduce motion" the rings stand still and only the times count, once a
+    /// second. Nothing is asked for while none of it is on show.
     pub(in crate::app) fn claude_keep_moving(&mut self, cx: &mut Context<Self>) {
         /// A wake-up is on its way: one is enough, however often the view is drawn meanwhile.
         static ON_ITS_WAY: AtomicBool = AtomicBool::new(false);
@@ -371,7 +397,7 @@ impl IslandView {
                 let unix = win::unix_now();
                 self.island.tab() == Tab::Claude && super::shown().iter().any(|s| !s.faded(unix) && (s.state == State::Working || s.state.waiting()))
             }
-            Mode::Peek => false,
+            Mode::Peek => self.claude_peeks_waiting(),
             Mode::Closed => self.claude_mini_shown(),
         };
         if !moves || ON_ITS_WAY.swap(true, Ordering::Relaxed) {
