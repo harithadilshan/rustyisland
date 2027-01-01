@@ -5,7 +5,7 @@
 //! the app crate watches the folder. Pure: a file's text and the times are passed in, so the rules are tested on any
 //! machine.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The version of the file format this build reads. A file that names another one is skipped, not guessed at.
@@ -226,6 +226,35 @@ pub fn editor_window(title: &str, project: &str, source: &str) -> bool {
     match wsl {
         Some(_) => after_folder.next().is_some(),
         None => after_folder.any(|after| after.contains(" - visual studio code")),
+    }
+}
+
+/// The fork's own switches, in the island's Settings tab. They are kept in a file of their own, `claude.toml` beside
+/// the island's `settings.toml`: that file is upstream's, and a build without the fork would write it back without them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Switches {
+    /// The island shows the sessions at all.
+    pub sessions: bool,
+    /// A session that starts to wait or finishes opens a peek.
+    pub popups: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Switches { sessions: true, popups: true }
+    }
+}
+
+impl Switches {
+    /// From the file's text. Both are on unless the file says otherwise: a switch it leaves out, and every switch of a
+    /// file that cannot be read.
+    pub fn parse(text: &str) -> Switches {
+        toml::from_str(text).unwrap_or_default()
+    }
+
+    pub fn to_toml(self) -> String {
+        toml::to_string(&self).unwrap_or_default()
     }
 }
 
@@ -515,5 +544,26 @@ mod tests {
     fn a_session_without_a_project_has_no_window() {
         assert!(!editor_window("main.rs - api-server [WSL: Ubuntu] - Visual Studio Code", "", "wsl:Ubuntu"));
         assert!(!editor_window(" - Visual Studio Code", "", "windows"));
+    }
+
+    #[test]
+    fn the_switches_are_on_until_their_file_says_otherwise() {
+        let on = Switches { sessions: true, popups: true };
+        assert_eq!(Switches::default(), on);
+        assert_eq!(Switches::parse(""), on);
+        assert_eq!(Switches::parse("popups = false"), Switches { sessions: true, popups: false });
+        assert_eq!(Switches::parse("sessions = false\r\npopups = true\r\n"), Switches { sessions: false, popups: true });
+        // a key of a later build, a file that is not TOML, a switch that is not one
+        assert_eq!(Switches::parse("sessions = false\nsound = true"), Switches { sessions: false, popups: true });
+        assert_eq!(Switches::parse("sessions = [["), on);
+        assert_eq!(Switches::parse("sessions = \"no\""), on);
+    }
+
+    #[test]
+    fn the_switches_come_back_as_they_were_written() {
+        for (sessions, popups) in [(true, true), (true, false), (false, true), (false, false)] {
+            let switches = Switches { sessions, popups };
+            assert_eq!(Switches::parse(&switches.to_toml()), switches);
+        }
     }
 }
