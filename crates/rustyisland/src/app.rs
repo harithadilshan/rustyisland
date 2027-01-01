@@ -1023,6 +1023,8 @@ impl IslandView {
 
         let mut island = Island::new(timing(&settings));
         let mut tabs = settings.tabs();
+        // claude-integration: the fork's tab, last before the gear
+        claude::with_tab(&mut tabs);
         tabs.push(Tab::Settings);
         island.set_available(&tabs);
 
@@ -2521,7 +2523,7 @@ impl IslandView {
     }
 
     fn rows_in_tab(&self) -> usize {
-        // claude-integration: the Notifications tab lists the sessions too
+        // claude-integration: the cards of the fork's tab, and no row for a session's notification
         if let Some(rows) = self.claude_tab_rows() {
             return rows;
         }
@@ -2823,6 +2825,8 @@ impl IslandView {
         self.settings = s.sanitized();
         self.island.set_timing(timing(&self.settings));
         let mut tabs = self.settings.tabs();
+        // claude-integration: the fork's tab, last before the gear
+        claude::with_tab(&mut tabs);
         tabs.push(Tab::Settings);
         self.island.set_available(&tabs);
         self.filter = self.settings.music_app_filter();
@@ -3784,6 +3788,8 @@ impl IslandView {
             };
             icons = icons.child(self.tab_icon(tab, id, path, on_dark_media, cx));
         }
+        // claude-integration: the fork's tab, last before the gear
+        icons = icons.children(self.claude_tab_icon(on_dark_media, cx));
         icons = icons
             .child(
                 div()
@@ -5234,10 +5240,8 @@ impl IslandView {
     fn notifications_body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.layout.scale;
         let mut col = div().flex().flex_col().gap(px(6.0 * k));
-        // claude-integration: the sessions are the first rows of the list
-        col = self.claude_rows(col, window, cx);
         for n in self.feed.items() {
-            // claude-integration: a session's notification is there for its peek; here its row says the same
+            // claude-integration: a session's notification is there for its peek; its card in the fork's tab says the same
             if Self::claude_notif(n) {
                 continue;
             }
@@ -8606,6 +8610,8 @@ impl Render for IslandView {
         if self.animating {
             window.request_animation_frame();
         }
+        // claude-integration: a ring that turns and a time that counts, in the fork's tab
+        self.claude_keep_moving(cx);
 
         let flash_shown = self.mini_flash_reveal(now)
             || self.osd_reveal(now)
