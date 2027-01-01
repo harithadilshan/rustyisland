@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use island_core::claude::{Session, State};
 use island_core::i18n::Arg;
 use island_core::motion::Spring;
 use island_core::notifications::Notif;
-use island_core::state::Mode;
+use island_core::state::{Mode, Tab};
 
 use super::IslandView;
-use crate::win::Event;
+use crate::win::{self, Event};
 
 /// Marks a notification in the feed as a session's, in the place of an app's id; the session's id follows it.
 const SOURCE: &str = "rustyisland.claude:";
@@ -61,7 +62,12 @@ impl IslandView {
             self.island.close();
             self.peek.retarget(now, 0.0, Spring::SNAP);
         }
-        // One view tells all of them, with a notification that every monitor's island lists and peeks.
+        // The closed island says that a session waits. Opened, it shows which one and what it asks: the list is in
+        // the Notifications tab, where a peek lands too.
+        if alerts.iter().any(|s| s.state.waiting()) && self.island.mode() != Mode::Open && self.settings.tab_shown(Tab::Notifications) {
+            self.island.select_tab(Tab::Notifications);
+        }
+        // One view tells all of them, with a notification that every monitor's island peeks.
         if !self.is_primary {
             return;
         }
@@ -72,14 +78,166 @@ impl IslandView {
         }
     }
 
-    /// "demo-app needs permission": what a session wants from the user, or that it is done.
+    /// "demo-app needs permission": a session and its state in a few words.
     fn claude_title(&self, s: &Session) -> String {
         let name = [Arg::Named("name", if s.project.is_empty() { "Claude" } else { &s.project })];
         match s.state {
             State::WaitingPermission => self.trf("{name} needs permission", &name),
             State::WaitingQuestion => self.trf("{name} has a question", &name),
-            _ => self.trf("{name} is done", &name),
+            State::Done => self.trf("{name} is done", &name),
+            State::Working => self.trf("{name} is working", &name),
+            State::Idle => self.trf("{name} is idle", &name),
         }
+    }
+
+    /// Whether a notification in the feed is a session's. The feed holds it for the peek; in the list the session's own
+    /// row says the same, and says it for as long as it is true.
+    pub(super) fn claude_notif(n: &Notif) -> bool {
+        n.aumid.starts_with(SOURCE)
+    }
+
+    /// The session has a notification in the feed: news the user has not looked at.
+    fn claude_news(&self, id: &str) -> bool {
+        self.feed.items().any(|n| n.aumid.strip_prefix(SOURCE) == Some(id))
+    }
+
+    /// How many rows the Notifications tab lists while there are sessions, for the height of the open island: the
+    /// sessions and the other notifications. None leaves the count to upstream.
+    pub(super) fn claude_tab_rows(&self) -> Option<usize> {
+        let sessions = current().len();
+        if self.island.tab() != Tab::Notifications || sessions == 0 {
+            return None;
+        }
+        // with nothing in the feed, upstream's line that says so stands below the sessions
+        let below = if self.feed.is_empty() { 1 } else { self.feed.items().filter(|n| !Self::claude_notif(n)).count() };
+        Some(sessions + below)
+    }
+
+    /// The sessions as the first rows of the Notifications tab's list.
+    pub(super) fn claude_rows(&self, mut list: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let sessions = current().clone();
+        let now = win::unix_now();
+        for s in &sessions {
+            list = list.child(self.claude_row(s, now, window, cx));
+        }
+        list
+    }
+
+    /// One session in the list, in the shape of upstream's notification card (`notif_card` in app.rs): its state and
+    /// project, the detail, how long it has been so. A click goes to its editor window, the X takes it off the list.
+    fn claude_row(&self, s: &Session, now: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let waiting = s.state.waiting();
+        let icon = match s.state {
+            State::WaitingPermission => IconName::ShieldQuestionMark,
+            State::WaitingQuestion => IconName::MessageCircleQuestionMark,
+            State::Done => IconName::CircleCheck,
+            State::Working => IconName::LoaderCircle,
+            State::Idle => IconName::CircleDashed,
+        };
+        // the one that waits stands out, as a notification's badge does
+        let badge = if waiting { rgb(if self.settings.rusty_theme { self.accent() } else { 0xf2a20c }) } else { rgba(p.chip_off_bg) };
+        let (open, forget) = (s.id.clone(), s.id.clone());
+        div()
+            .id(SharedString::from(format!("claude-{}", s.id)))
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(9.0 * k))
+            .p(px(7.0 * k))
+            .rounded_xl()
+            .cursor_pointer()
+            .bg(rgba(p.card))
+            .hover(move |d| d.bg(rgba(p.hover)))
+            .when(s.faded(now), |d| d.opacity(0.55))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.claude_open(&open, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .size(px(32.0 * k))
+                    .flex_none()
+                    .rounded(px(9.0 * k))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(badge)
+                    .child(Self::icon(icon.path(), 16.0 * k, if waiting { self.badge_fg() } else { p.dim })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(self.scroll_text(
+                        format!("claude-{}", s.id),
+                        self.claude_title(s).into(),
+                        12.5,
+                        true,
+                        p.text,
+                        &self.active_font(),
+                        false,
+                        true,
+                        true,
+                        window,
+                        cx,
+                    ))
+                    .child(div().text_color(rgb(p.dim)).text_size(px(11.5 * k)).line_clamp(2).child(s.detail.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0 * k))
+                            // a dot for news not looked at yet; "Clear all" takes it away with the notifications
+                            .children(self.claude_news(&s.id).then(|| div().size(px(5.0 * k)).rounded_full().bg(rgb(self.accent()))))
+                            .child(div().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(self.ago_text(now, s.updated_at))),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("claude-x-{}", s.id)))
+                            .cursor_pointer()
+                            .child(Self::icon("icons/x.svg", 11.0 * k, p.dim))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                // the watcher sees the file go and sends the list without it
+                                win::claude::forget(&forget);
+                                cx.stop_propagation();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A click on a session, in the list, on its peek or on the closed island: the editor window of its project comes
+    /// to the front, and the island gets out of its way. False when no such window is found.
+    fn claude_open(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        // looked at: its news is none any more
+        let news: Vec<u32> = self.feed.items().filter(|n| n.aumid.strip_prefix(SOURCE) == Some(id)).map(|n| n.id).collect();
+        for n in news {
+            self.feed.remove(n);
+        }
+        let session = current().iter().find(|s| s.id == id).cloned();
+        let found = session.is_some_and(|s| win::claude::focus_editor(&s.project, &s.source));
+        // a peek has been answered by the click whether or not there is a window to show
+        if found || self.island.mode() == Mode::Peek {
+            let now = self.now();
+            self.island.close();
+            self.open.retarget(now, 0.0, Spring::CLOSE);
+            self.peek.retarget(now, 0.0, Spring::SNAP);
+        }
+        cx.notify();
+        found
     }
 
     /// Whether the closed island is to show a waiting session now: as long as one waits. It comes up over a maximized
@@ -143,15 +301,10 @@ impl IslandView {
 
     /// A click on a notification. True when it was a session's, which no app stands behind that Windows could start.
     pub(super) fn open_claude_notif(&mut self, id: u32, cx: &mut Context<Self>) -> bool {
-        if !self.feed.get(id).is_some_and(|n| n.aumid.starts_with(SOURCE)) {
+        let Some(session) = self.feed.get(id).and_then(|n| n.aumid.strip_prefix(SOURCE)).map(str::to_string) else {
             return false;
-        }
-        self.feed.remove(id);
-        let now = self.now();
-        self.island.close();
-        self.open.retarget(now, 0.0, Spring::CLOSE);
-        self.peek.retarget(now, 0.0, Spring::SNAP);
-        cx.notify();
+        };
+        self.claude_open(&session, cx);
         true
     }
 }
