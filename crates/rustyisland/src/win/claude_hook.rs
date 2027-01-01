@@ -101,11 +101,13 @@ pub fn register(remove: bool) -> Result<String, String> {
     };
     let kept = settings.with_extension("json.before-rustyisland");
     let new = settings.with_extension("json.rustyisland-new");
+    // The copy is of the settings from before the hook: an update, or taking the hook out, does not write over it.
+    let first = setup::registered(&before).is_none() || !kept.exists();
     let written = (|| {
         if let Some(folder) = settings.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        if settings.exists() {
+        if settings.exists() && first {
             std::fs::copy(&settings, &kept)?;
         }
         std::fs::write(&new, text)?;
