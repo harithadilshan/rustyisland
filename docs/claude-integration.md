@@ -1,0 +1,133 @@
+# Claude Code in the island
+
+This fork adds one thing to rustyisland: it shows Claude Code's sessions. Which ones are working, which one waits for
+you, which one has finished.
+
+Everything else is upstream's (<https://github.com/Cheyckit/rustyisland>), and the fork is built so that it can be put
+onto each new upstream release again: the integration lives in files of its own, and upstream's files are changed only
+where the new code has to be hooked in.
+
+## Branches
+
+- `main` mirrors upstream and never gets the fork's commits.
+- `claude-integration` is `main` plus the fork's commits.
+
+## What is built
+
+| Part | State |
+| --- | --- |
+| Session model, state file format, ordering, ageing (`island-core`) | done |
+| Folder watcher | not yet |
+| Peek when a session starts to wait or finishes | not yet |
+| The closed island keeps showing a waiting session | not yet |
+| Session list | not yet |
+| Hooks for Claude Code in WSL and on Windows, with their installer | not yet |
+| Switches in Settings | not yet |
+
+## The fork's own files
+
+| File | What it is |
+| --- | --- |
+| `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told. Unit-tested. |
+| `docs/claude-integration.md` | This file. |
+
+## Upstream files the fork touches
+
+Each place carries a comment with the word `claude-integration`, so `git grep claude-integration` lists them all. These
+are the only places where moving to a new upstream release can conflict.
+
+| File | Change | Why |
+| --- | --- | --- |
+| `crates/island-core/src/lib.rs` | one `pub mod claude;` line | makes the new module part of the crate |
+
+## The state files
+
+Claude Code does not talk to the island. A hook of Claude Code writes a small file whenever a session changes its state,
+and the island reads the folder. Nothing listens on a port and nothing runs between the two.
+
+**Folder.** `claude` in the island's data folder: `%APPDATA%\rustyisland\claude`, or `<data>\rustyisland\claude` when
+rustyfiles is a portable copy. The island creates it. A hook writes only while the folder exists, so on a PC without
+this build a hook does nothing.
+
+**Files.** One per session, named `<session id>.json`. A writer puts the text into a file with another ending in the
+same folder (`<anything>.tmp`) and renames that onto the `.json`, so the island never reads half a file. Other files in
+the folder are ignored.
+
+**Content.** One JSON object, UTF-8:
+
+```json
+{
+  "v": 1,
+  "session_id": "0b1c6a4e-7d0f-4c57-9d53-6f2f1c1f3a10",
+  "state": "waiting_permission",
+  "project": "rustyisland",
+  "cwd": "/home/me/src/rustyisland",
+  "detail": "Bash: cargo build --release",
+  "source": "wsl:Ubuntu"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `v` | yes | Version of this format, now `1`. A file with another number is skipped, not guessed at. |
+| `session_id` | yes | Claude Code's id of the session. |
+| `state` | yes | `working`, `waiting_permission`, `waiting_question`, `done` or `idle`. |
+| `project` | no | The project folder's name, which is what the island calls the session. Left out, the last folder of `cwd` is used. |
+| `cwd` | no | The session's working directory, as the session sees it. |
+| `detail` | no | One line about the state: the command that waits for permission, the question, the start of the answer. |
+| `source` | no | Where the session runs: `wsl:<distro>` or `windows`. |
+
+Fields the island does not know are ignored, so a hook may add some without a new version. Text is cut to one line
+(`detail` to 240 characters).
+
+**Time.** The file has no time in it. The time of a state is the file's modification time, which Windows stamps with its
+own clock whoever writes the file; a WSL clock that has drifted cannot make a session look old or new.
+
+**States.**
+
+| State | Means |
+| --- | --- |
+| `working` | Claude is working on a prompt. |
+| `waiting_permission` | A tool call waits for you to allow or deny it. |
+| `waiting_question` | Claude asked you a question. |
+| `done` | The answer is there; the session waits for the next prompt. |
+| `idle` | Open, with nothing asked of it yet. |
+
+When a session ends, its hook deletes the file.
+
+## Order of the list
+
+The sessions that wait for you come first, the one that has waited longest on top. Then the finished ones, the working
+ones and the idle ones, each group with the latest on top. Sessions that have faded come last.
+
+## Ageing
+
+A session that dies (a closed terminal, a crash, a shutdown) deletes nothing, and no process runs beside the sessions to
+notice. So the island goes by the time of the file:
+
+- **Faded after 1 hour** without a write, unless the session waits for you: it is shown dimmed, below the others. A
+  waiting session never fades; it is as blocked after three hours as after three minutes.
+- **Deleted after 24 hours** without a write.
+- **Deleted when it is from before you signed in to Windows.** Signing out ends every session, WSL's included. (The time
+  since the boot would not do: a shutdown with fast startup keeps it running.)
+
+The island deletes the expired files itself, and temporary files that a killed hook left behind.
+
+## Moving to a new upstream release
+
+```powershell
+git fetch upstream --tags
+git switch main
+git merge --ff-only upstream/main
+git switch claude-integration
+git rebase main
+```
+
+A conflict can only come up in the commits that touch upstream's files (the table above). Those commits are small and
+hold nothing but the hook-in lines: take upstream's side of the file, put the marked lines back in, and continue the
+rebase. Then check the result the way upstream's CI does:
+
+```powershell
+cargo test --workspace
+cargo build --release -p rustyisland
+```
