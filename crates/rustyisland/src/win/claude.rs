@@ -82,6 +82,9 @@ pub fn spawn(tx: Tx) {
                 // the time the ageing rule goes by, for whoever wonders where a session went
                 let since = if signed_in > 0 { format!("signed in at {signed_in}") } else { "sign-in time unknown".into() };
                 log(&format!("claude: {how} {} ({since})", dir.display()));
+                if let Some(said) = super::claude_hook::follow() {
+                    log(&format!("claude: the hook's program had moved: {said}"));
+                }
             }
             let sessions = scan(&dir, unix_now(), signed_in, &mut skipped);
             if shown.as_ref() != Some(&sessions) {
