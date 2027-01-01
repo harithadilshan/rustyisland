@@ -12,7 +12,7 @@ use island_core::claude::{Activity, Ask, Session, State, model_name};
 use island_core::i18n::Arg;
 use island_core::state::{Mode, Tab};
 
-use super::ring::{self, AMBER, CLAY};
+use super::ring::{self, AMBER};
 use crate::app::IslandView;
 use crate::win;
 
@@ -64,8 +64,8 @@ fn clock(secs: u64) -> String {
 
 impl IslandView {
     /// The tab's icon in the tab bar, drawn as upstream's `tab_icon` draws its own, with Claude's mark in the place of
-    /// an icon of the set. Amber while a session waits: that is seen from every tab. None while the fork's "Claude"
-    /// switch is off, which takes the tab away.
+    /// an icon of the set and in the same plain colours as the other tabs' icons. None while the fork's "Claude" switch
+    /// is off, which takes the tab away.
     pub(in crate::app) fn claude_tab_icon(&self, on_dark_media: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !win::claude::switches().sessions {
             return None;
@@ -73,13 +73,6 @@ impl IslandView {
         let k = self.layout.scale;
         let on = self.island.tab() == Tab::Claude;
         let (fg_on, fg_off) = if on_dark_media { (0xf2f2f5, 0xc8c8d2) } else { (self.pal.text, self.pal.dim) };
-        let color = if super::one_waits() {
-            AMBER
-        } else if on {
-            CLAY
-        } else {
-            fg_off
-        };
         Some(
             div()
                 .id("tab-claude")
@@ -91,7 +84,7 @@ impl IslandView {
                 .justify_center()
                 .gap(px(1.5 * k))
                 .cursor_pointer()
-                .child(ring::mark(14.0 * k, color))
+                .child(ring::mark(14.0 * k, if on { fg_on } else { fg_off }))
                 .child(div().size(px(3.0 * k)).rounded_full().bg(rgb(if on { fg_on } else { 0x000000 })).opacity(if on { 1.0 } else { 0.0 }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.island.select_tab(Tab::Claude);
