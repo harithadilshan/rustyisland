@@ -2581,6 +2581,10 @@ impl IslandView {
     }
 
     fn rows_in_tab(&self) -> usize {
+        // claude-integration: the Notifications tab lists the sessions too
+        if let Some(rows) = self.claude_tab_rows() {
+            return rows;
+        }
         match self.island.tab() {
             Tab::Notifications => self.feed.len(),
             Tab::Devices => self.devices.len() + usize::from(self.pc_battery().is_some()),
@@ -5316,7 +5320,13 @@ impl IslandView {
     fn notifications_body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.layout.scale;
         let mut col = div().flex().flex_col().gap(px(6.0 * k));
+        // claude-integration: the sessions are the first rows of the list
+        col = self.claude_rows(col, window, cx);
         for n in self.feed.items() {
+            // claude-integration: a session's notification is there for its peek; here its row says the same
+            if Self::claude_notif(n) {
+                continue;
+            }
             col = col.child(self.notif_card(window, n, false, cx));
         }
         if self.feed.is_empty() {
