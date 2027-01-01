@@ -29,7 +29,7 @@ where the new code has to be hooked in.
 | Two switches in the island's Settings tab | done |
 | More about each session in its file: title, program, model, mode, the tool at work, the time, the context | done: both hooks write it, the tab shows it |
 | Allow and Deny in the island | done: in the tab's cards and on the card that peeks |
-| How much of the plan is used, in a line below the cards | done; the figures are Claude Code's own copy, which can be old |
+| How much of the plan is used | taken out again, see "What was tried and taken out" |
 | Connecting Claude Code from the empty tab: on Windows, and in WSL's default distribution | done |
 | Your own pictures inside the rings, still or animated | done |
 | The Claude desktop app's own notifications on the fork's card | drawn, and looked at with a made-up one; not yet seen with a real one |
@@ -107,15 +107,13 @@ Windows", and "Claude Code in WSL" where this PC has WSL. A line says "Connected
 a "Connect" button where it is not. The button does what the commands under "The hook" and "Claude Code on Windows" do,
 and the line then says how it went, with the installer's own last words where it did not get through. For Windows,
 "Connected" means that Claude Code's settings name this very program. For WSL the island cannot look without starting
-WSL, so it goes by what a hook there leaves behind, the file of the plan's figures; where that is missing the line
-offers "Connect", and pressing it again does no harm.
+WSL, so it goes by a note of its own: once it has seen a session that runs in WSL, or has installed the hook there
+itself, it keeps an empty file `wsl-seen` in the folder of the session files, and the line says "Connected" from then
+on. Where there is no such note the line offers "Connect", and pressing it again does no harm. The note does not
+notice a hook that was later taken out inside WSL: delete the file to have the line ask again.
 
-**How much of your plan is used**, in one line below the cards: the five hours and the week, each with a bar, the per
-cent that is used and the time until it starts anew. A bar turns amber from 80 per cent. The island reads these
-figures where Claude Code keeps its own copy of them, see "The plan's figures" under "The state files". It asks no
-server and does not touch the sign-in. Claude Code fetches them when it sees fit, so they can be old: after half an
-hour the line dims and says how old they are, and a spell that has started anew since then shows a dash in the place
-of its figure. There is no line where no copy is found.
+The lines are there whenever the tab is empty. With sessions listed, closing the finished and idle ones with their X
+brings them back.
 
 **A notification of the Claude desktop app itself** (a chat that has answered, say) peeks as a card of the same kind:
 its title, its text, the app's icon. A click goes to the app, as for any notification, and the notification is listed
@@ -133,8 +131,7 @@ build without the fork never finds a tab it does not know in its settings.
 tab's icon were looked at in a test copy of the island, with made-up session files; an Allow clicked on the card that
 peeks wrote its answer file. Not yet seen: the card of a real request answered from the island. And with no way to
 try them short of moving the pointer or another program's window: the island opening on the Claude tab from a card the
-pointer rests on, and a terminal's or the desktop app's window coming to the front after a click. The line of the
-plan's figures was looked at with made-up figures and with the real ones of Claude Code on Windows. Both "Connect"
+pointer rests on, and a terminal's or the desktop app's window coming to the front after a click. Both "Connect"
 buttons were pressed in a test copy whose Claude Code folder was a made-up one, on Windows and inside WSL: the entries
 and the hook came to be there, and the real settings stayed as they were. Test pictures in the art folder, one of them
 animated, showed inside the rings and moved. The card for the
@@ -189,7 +186,6 @@ language:
 "Claude wants to run a command"   "Claude wants to change a file"   "Claude wants to use {name}"
 "Claude needs your permission"   "Claude has a question"   "Claude has finished"
 "Answer it in the session's own window"
-"5 h"   "Week"   "{age} old"
 "No Claude Code session is open"   "Sessions show up here once Claude Code is connected:"
 "Claude Code on Windows"   "Claude Code in WSL"   "Connect"   "Connected"   "Connecting…"   "Try again"
 ```
@@ -208,12 +204,11 @@ the start:
 | --- | --- |
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor, the switches and how their file reads. Unit-tested. |
 | `crates/island-core/src/claude/hook.rs` | The hook's rules for Windows: what each of Claude Code's events makes of a session's file, and the answer to a permission request. Unit-tested. |
-| `crates/island-core/src/claude/usage.rs` | The plan's figures: reading them out of Claude Code's config file and out of the small file a hook writes, how old they are, and how long until a spell starts anew. Unit-tested. |
 | `crates/island-core/src/claude/setup.rs` | Puts the hook into the text of Claude Code's settings on Windows and takes it out, keeping the order of everything else. And writes the script that installs the hook inside WSL. Unit-tested. |
-| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its window to the front. The switches as they are now, with their file. The folder for answers, with the island's acknowledgement of each request. And the plan's figures, from where Claude Code leaves them. |
+| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its window to the front. The switches as they are now, with their file. The folder for answers, with the island's acknowledgement of each request. And what is known of the hook in each place Claude Code runs in, with the installing of it. |
 | `crates/rustyisland/src/win/claude_hook.rs` | The island's program as Claude Code's hook on Windows: reads the event, applies the rules to the session's file, waits for an answer where the island may give one. And `claude-install`, which writes the settings, and the installing of the hook inside WSL: the program carries `claude-hooks/state.sh` and `install.sh` with it as they were when it was built. |
 | `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the news it raises, the closed island, a click on a session, and the tab's switch in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
-| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, the line of the plan's figures, the "Popups" switch in its header, and the lines that connect Claude Code. |
+| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, the "Popups" switch in its header, and the lines of the empty tab that connect Claude Code. |
 | `crates/rustyisland/src/app/claude/toast.rs` | The card for a session's news where the island peeks, and the size it gives the peek. |
 | `crates/rustyisland/src/app/claude/art.rs` | Your own pictures for the rings, from a folder beside the island's settings: reading them, and stepping through an animated one. |
 | `crates/rustyisland/src/app/claude/ring.rs` | The ring around a session's icon, the programs' icons as Windows has them, and Claude's mark from a file on the PC. |
@@ -336,25 +331,6 @@ asking could answer itself, but such a session asks for little anyway. The id ma
 request is never taken for another. `answers = false` in `claude.toml` switches all of this off: the folder goes, and
 no hook waits.
 
-**The plan's figures.** Claude Code keeps a copy of how much of the plan is used in its own config file
-(`~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR`), under `cachedUsageUtilization`. That is not documented,
-so the island takes "not there" for an answer and then shows no line. It reads nothing else from that file, and the
-account's id that stands beside the figures goes nowhere.
-
-- On Windows the island reads the file itself: when it has changed, and not more often than every 30 seconds, because
-  Claude Code writes the file every few seconds while a session runs.
-- From WSL the hook copies the figures into a small file of their own, `usage/<source>.json` in the folder of the
-  session files (`usage/wsl-Ubuntu.json`), written under another name and renamed into place:
-
-```json
-{"v":1,"fetched":1798790013,"five_hour":{"used":38.5,"resets":"2027-01-01T14:20:00+00:00"},"week":{"used":24,"resets":1799375400}}
-```
-
-`v` is 1. `fetched` is when Claude Code fetched the figures, in Unix seconds. Each of the two spells may be missing;
-`used` is the per cent that is used, and `resets`, which may be missing too, is when the spell starts anew: Unix
-seconds, or a time with its offset as Claude Code writes it. A file that is not like this is not read at all. Of all
-the copies the island shows the one that was fetched last: the account is the same everywhere.
-
 **Time.** The file has no time in it. The time of a state is the file's modification time, which Windows stamps with its
 own clock whoever writes the file; a WSL clock that has drifted cannot make a session look old or new.
 
@@ -466,11 +442,6 @@ tool. Several times a second it reads the file that Claude Code itself keeps abo
 `~/.claude/sessions/<pid>.json`, which says `"status":"waiting"` while a prompt is open; when that changes, the prompt
 was answered in the session's own window and the session is `working` again. That file is not documented either.
 Where it is missing or says nothing, the two ways above remain.
-
-**The plan's figures.** When a session starts and when a turn ends, the hook copies the figures from Claude Code's
-config file into `usage/<source>.json` (see "The plan's figures" under "The state files"). That runs in the
-background, after the hook has returned, and only where the island's folder is there. A file that would be the same
-as the one that is there is not written again, and on any doubt about Claude Code's file nothing is written.
 
 **What it costs.** A tool call that changes nothing, which is what most calls are, costs what starting a script costs
 in WSL 2: Claude Code measured 7 ms for the hook there, and in a loop of made-up events the hook took as long as a
@@ -609,6 +580,23 @@ that is how the rule for that entry came about. With eleven entries it started a
 session that is killed does. Not checked: a session of the extension of Visual Studio Code on a Windows folder; a
 request answered in the island by a person, in any real window; and the entries following the island to another
 folder.
+
+## What was tried and taken out
+
+**How much of the plan is used.** For a while the tab had a line with the five hours and the week, each with a bar and
+the time until it starts anew. It is gone again, because no program on the PC can get current figures:
+
+- Claude Code keeps a copy of the figures in its own config file (`~/.claude.json`, under `cachedUsageUtilization`).
+  That copy is written when `/usage` is opened in a terminal session, and at no other time that was found: starting a
+  session does not refresh it. On the PC this was written on it was between one and eighteen hours old, so the line
+  showed old figures more often than not.
+- A status line command is handed current figures (`rate_limits`), but only in a terminal session, and only from that
+  session's last answer. The extension for Visual Studio Code and the desktop app run no status line.
+- No hook event carries them, and no command prints them.
+- What is left is to ask Anthropic's servers with the account's sign-in, as Claude Code does. The island does not
+  read the sign-in.
+
+The commits are in the history (`git log --grep "plan's"`), should one of these change.
 
 ## The icons
 
