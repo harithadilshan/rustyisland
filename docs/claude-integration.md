@@ -396,6 +396,40 @@ So it matters where a build of this fork is put:
 Beside a build in a folder of its own, the store's rustyisland should not be installed as well: the island that starts
 first is the one that runs, and each one with "Start with Windows" on makes the sign-in script start itself.
 
+### A build in a folder of its own
+
+Any folder will do that the store does not manage and that has no `installed.json` in the folder above it, which the
+island and its sign-in script would follow. These steps use `%LOCALAPPDATA%\rustyisland-claude\current`. If the store's
+rustyisland is installed, take it out first with Remove on its card.
+
+```powershell
+cargo build --release -p rustyisland
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\rustyisland-claude\current"
+Copy-Item target\release\rustyisland.exe "$env:LOCALAPPDATA\rustyisland-claude\current\"
+explorer "$env:LOCALAPPDATA\rustyisland-claude\current\rustyisland.exe"
+```
+
+The last line starts the island through Explorer, as a double click does, so that it does not belong to the window the
+line was typed in. With "Start with Windows" on in its Settings, an island that starts from the new folder writes the
+sign-in script anew, and from then on Windows starts this build. Nothing else is installed: the Start menu has no entry
+for it, and rustyfiles' card cannot open it. To start it by hand, run the program, for example with Win+R and its path.
+
+A running island keeps its program file open. To put a newer build in its place, close the island first:
+
+```powershell
+& "$env:LOCALAPPDATA\rustyisland-claude\current\rustyisland.exe" --quit
+Wait-Process rustyisland -ErrorAction SilentlyContinue
+Copy-Item target\release\rustyisland.exe "$env:LOCALAPPDATA\rustyisland-claude\current\" -Force
+explorer "$env:LOCALAPPDATA\rustyisland-claude\current\rustyisland.exe"
+```
+
+To go back to upstream's build, close the island, delete the folder, install rustyisland from the store and open it from
+its card: it writes the sign-in script anew as well.
+
+Checked on Windows 11 with this folder: the first start rewrote the sign-in script to name it, the Run entry's command
+started the island from it, and the lines for a newer build ran as written. Signing out and in again was not part of
+the check, and neither was going back to upstream's build.
+
 ## Moving to a new upstream release
 
 ```powershell
@@ -414,3 +448,6 @@ rebase. Then check the result the way upstream's CI does:
 cargo test --workspace
 cargo build --release -p rustyisland
 ```
+
+Then put the new build in the place of the one that runs, with the lines for a newer build under "A build in a folder
+of its own".
