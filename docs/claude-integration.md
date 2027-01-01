@@ -19,7 +19,7 @@ where the new code has to be hooked in.
 | Session model, state file format, ordering, ageing (`island-core`) | done |
 | Folder watcher: the island reads the state files and logs what changes | done |
 | Peek when a session starts to wait or finishes | done |
-| The closed island keeps showing a waiting session | not yet |
+| The closed island keeps showing a waiting session | done |
 | Session list | not yet |
 | Hooks for Claude Code in WSL and on Windows, with their installer | not yet |
 | Switches in Settings | not yet |
@@ -35,6 +35,16 @@ works again, it ended).
 These peeks follow the island's rules for notifications. Windows' Do Not Disturb, an app in full screen, a running focus
 session and "Popups off" hold the peek back, and an island that is open at that moment does not peek either; the entry
 is still listed. What was already waiting when the island started is not announced again.
+
+**A line in the closed island** for as long as a session waits for you: "*project* needs permission" or "*project* has
+a question", with "+2" behind it when two more wait. It names the session that has waited longest, and it stays until
+that session is answered. Meanwhile it takes the place of what the closed island shows otherwise (the clock, the song,
+a countdown); the peek, the volume display and the open island still come over it.
+
+The line is what the peek cannot be: it does not go away after a few seconds. So it also comes up where the island is
+hidden, over a maximized window and with "Always hide" on, and the island hides again once nothing waits. It stays away
+over an app in full screen, as the island does. Do Not Disturb holds back the peek, not this line, which makes no sound
+and does not move.
 
 ## The fork's own files
 
@@ -60,6 +70,8 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/app.rs` | one arm in `drain` | hands the watcher's news to the view (the `match` over `Event` has no catch-all arm, so the new variant needs one) |
 | `crates/rustyisland/src/app.rs` | one `mod claude;` line | makes `app/claude.rs` part of the crate |
 | `crates/rustyisland/src/app.rs` | an early return at the top of `open_notif` | a click on a session's notification must not go to upstream's "start the app that sent it" |
+| `crates/rustyisland/src/app.rs` | an early `return true` at the top of `mini_active` | a waiting session keeps the closed island in its wider shape, and on screen where it is hidden |
+| `crates/rustyisland/src/app.rs` | one `else if` arm in `render`, before the arm that draws the closed island's contents | draws the waiting session there in the place of upstream's contents |
 
 ## The state files
 
