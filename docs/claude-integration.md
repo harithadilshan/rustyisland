@@ -262,7 +262,8 @@ tools stay `waiting_permission` until they have finished. For most that is at on
 The hook recognises the command by the way Claude Code 2.1 starts one, `... eval '<command>' < /dev/null && pwd -P >|
 <file>`, which is not documented. Should a later version start commands differently, nothing breaks: a session then
 waits until its command has finished, as it does for other tools. To check after an update of Claude Code, let a session
-run `sleep 20`, allow it, and see the island's line go away at once and not 20 seconds later.
+run `sleep 20 && touch island-check.txt`, allow it, and see the island's line go away at once and not 20 seconds later.
+`sleep 20` alone is no test: Claude Code runs it without asking.
 
 **What it costs.** Claude Code measured 7 ms for the hook at a tool call that changes nothing, which is what most calls
 are (WSL 2, where starting a process is slow). The line in the env file adds 1.5 ms to a Bash command. When the state
