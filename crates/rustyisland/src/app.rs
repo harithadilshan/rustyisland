@@ -50,6 +50,9 @@ use crate::win::{
     unix_now,
 };
 
+// claude-integration: what the view shows of Claude Code's sessions, this fork's addition (docs/claude-integration.md).
+mod claude;
+
 const ACCENT: u32 = 0xffa31a;
 const BADGE_FG: u32 = 0x1a1204;
 const RUSTY_EMBER: u32 = 0xff6a1a;
@@ -1873,8 +1876,8 @@ impl IslandView {
                     self.cal_has_feeds = has_feeds;
                     self.cal_events = occurrences;
                 }
-                // claude-integration: the sessions are watched; the view does not show them yet
-                Event::Claude { sessions: _sessions, alerts: _alerts } => {}
+                // claude-integration: the sessions as they are now, and those the user should hear about
+                Event::Claude { sessions, alerts } => self.claude_changed(&sessions, alerts),
                 Event::ToastAccess(ok) => self.toast_access = Some(ok),
                 Event::Devices(found) => self.devices = found,
                 Event::Menu(choice) => {
@@ -5023,6 +5026,10 @@ impl IslandView {
     }
 
     fn open_notif(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // claude-integration: a session's notification has no app behind it that Windows could start
+        if self.open_claude_notif(id, cx) {
+            return;
+        }
         // The island's own: show the countdown it came from instead of launching an app.
         if is_own(id) {
             let focus = self.feed.get(id).is_some_and(|n| n.aumid == FOCUS_SOURCE);
