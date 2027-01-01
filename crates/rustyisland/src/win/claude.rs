@@ -116,6 +116,65 @@ fn acknowledge(sessions: &[Session], now: u64) {
     }
 }
 
+/// A place Claude Code runs in, as far as connecting it to the island goes: each has its own settings for the hook.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    Windows,
+    Wsl,
+}
+
+/// What is known of the hook in a place.
+#[derive(Clone, PartialEq)]
+pub enum Link {
+    Off,
+    /// Being installed right now.
+    Busy,
+    On,
+    /// The installer's own last words.
+    Failed(String),
+}
+
+/// What this run of the island has done about each place (Windows, WSL), and what the folders say of it otherwise.
+static LINKS: Mutex<([Option<Link>; 2], [bool; 2])> = Mutex::new(([None, None], [false, false]));
+
+/// Whether the hook is in place. What this run of the island did counts first. Else what can be seen without
+/// starting anything: on Windows, that Claude Code's settings name this program; for WSL, that a hook there has left
+/// the plan's figures, which only a hook in WSL writes.
+pub fn link(place: Place) -> Link {
+    let links = LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    match &links.0[place as usize] {
+        Some(link) => link.clone(),
+        None if links.1[place as usize] => Link::On,
+        None => Link::Off,
+    }
+}
+
+/// Looks at the folders again for [`link`].
+fn look_at_links(dir: &Path) {
+    let windows = super::claude_hook::registered();
+    let wsl = std::fs::read_dir(dir.join("usage")).into_iter().flatten().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("wsl-"));
+    LINKS.lock().unwrap_or_else(|e| e.into_inner()).1 = [windows, wsl];
+}
+
+/// Installs the hook in a place, on a thread of its own: Claude Code is asked for its version, WSL may have to start.
+/// `done` runs when it is over, with [`link`] saying how it went.
+pub fn connect(place: Place, done: impl FnOnce() + Send + 'static) {
+    let set = move |link: Link| LINKS.lock().unwrap_or_else(|e| e.into_inner()).0[place as usize] = Some(link);
+    set(Link::Busy);
+    let work = move || {
+        let result = match place {
+            Place::Windows => super::claude_hook::register(false),
+            Place::Wsl => super::claude_hook::register_wsl(),
+        };
+        log(&format!("claude: connecting {}: {}", if place == Place::Wsl { "WSL" } else { "Windows" }, result.as_deref().unwrap_or_else(|e| e)));
+        set(result.map_or_else(Link::Failed, |_| Link::On));
+        done();
+    };
+    if std::thread::Builder::new().name("ri-claude-connect".into()).spawn(work).is_err() {
+        set(Link::Failed("no thread to do it on".into()));
+    }
+}
+
 /// How much of the user's plan is used, as the freshest of Claude Code's copies of the figures says.
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 
@@ -205,6 +264,7 @@ pub fn spawn(tx: Tx) {
             if answers {
                 acknowledge(&sessions, unix_now());
             }
+            look_at_links(&dir);
             // the views draw the figures with the sessions, so new figures go out as the sessions do
             let figures = switches().sessions && read_usage(&dir, &mut config);
             if shown.as_ref() != Some(&sessions) || figures {
