@@ -19,7 +19,7 @@ mkdir -p "$work/hooks" "$out" "$work/run"
 cp "$here/state.sh" "$hook"
 chmod 755 "$hook"
 export XDG_RUNTIME_DIR=$work/run WSL_DISTRO_NAME=Ubuntu
-unset CLAUDE_PROJECT_DIR CLAUDE_ENV_FILE
+unset CLAUDE_PROJECT_DIR CLAUDE_ENV_FILE CLAUDE_CODE_ENTRYPOINT CLAUDE_PID TERM_PROGRAM
 sid=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab
 
 # the hook writes the state file in the background: wait for it
@@ -161,6 +161,331 @@ ev "{$(base),\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}"
 sleep 0.2
 ok "$([ ! -e "$out/$sid.json" ] && [ -z "$(ls -A "$work/run/rustyisland-claude" 2>/dev/null)" ] && [ -z "$(ls -A "$out")" ] && echo yes)" "SessionEnd: the state file and the hook's memory are gone"
 
+echo "== the hook: where the session runs, and what Claude Code calls it"
+pre() { printf '{%s,"hook_event_name":"PreToolUse","tool_name":"%s","tool_input":%s,"tool_use_id":"toolu_3"}' "$(base)" "$1" "$2"; }
+prompt() { printf '{%s,"hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$(base)" "$1"; }
+asks() { printf '{%s,"hook_event_name":"PermissionRequest","tool_name":"%s","tool_input":%s}' "$(base)" "$1" "$2"; }
+batch() { printf '{%s,"hook_event_name":"PostToolBatch","tool_calls":[]}' "$(base)"; }
+stop() { printf '{%s,"hook_event_name":"Stop","last_assistant_message":"All done."}' "$(base)"; }
+for pair in claude-vscode:vscode claude-desktop:desktop cli:terminal sdk-ts:none something:none; do
+    CLAUDE_CODE_ENTRYPOINT=${pair%:*} ev "$(prompt hello)"
+    expect "host for ${pair%:*}" '.host // "none"' "${pair#*:}"
+done
+TERM_PROGRAM=vscode CLAUDE_CODE_ENTRYPOINT=cli ev "$(prompt hello)"
+expect "host for cli in VS Code's terminal" .host vscode
+TERM_PROGRAM=vscode CLAUDE_CODE_ENTRYPOINT=claude-desktop ev "$(prompt hello)"
+expect "VS Code's terminal changes nothing else" .host desktop
+ev "$(prompt hello)"
+expect "no entrypoint: no host" 'has("host")' false
+
+export CLAUDE_CONFIG_DIR=$work/claude-config CLAUDE_PID=4242
+about=$CLAUDE_CONFIG_DIR/sessions/4242.json
+mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
+# session_file <status> [name source] [session id]: the file Claude Code keeps about the running session
+session_file() { printf '{"pid":4242,"sessionId":"%s","name":"Fix the uploader","nameSource":"%s","status":"%s"}' "${3:-$sid}" "${2:-user}" "$1" >"$about.new" && mv "$about.new" "$about"; }
+ev "$(prompt hello)"
+expect "no session file: no title" '.state + " " + (has("title") | tostring)' 'working false'
+session_file busy
+ev "$(prompt hello)"
+expect "the session's name is the title" .title 'Fix the uploader'
+session_file busy derived
+ev "$(prompt hello)"
+expect "a derived name is not" 'has("title")' false
+session_file busy user another-session
+ev "$(prompt hello)"
+expect "another session's file is not used" 'has("title")' false
+printf '{"sessionId":"%s","na' "$sid" >"$about"
+ev "$(prompt 'half a file')"
+expect "half a session file: written all the same, without title" '.detail + " " + (has("title") | tostring)' 'half a file false'
+printf '[1]' >"$about"
+ev "$(prompt 'a list')"
+expect "a session file of another shape" '.detail' 'a list'
+rm -f "${about:?}"
+
+echo "== the hook: model, mode, and the tool at work"
+# act <json>: runs the hook's activity mode; like ev, it must print nothing and exit 0
+act() {
+    local o rc
+    o=$(printf '%s' "$1" | "$hook" "$out" --activity 2>&1)
+    rc=$?
+    settle
+    if [ $rc -ne 0 ] || [ -n "$o" ]; then echo "   !! exit $rc, output: [$o]"; fail=$((fail + 1)); fi
+}
+memory=$work/run/rustyisland-claude/$sid
+memsum() { sha256sum <"$memory"; }
+# unchanged <what> <ev or act> <event>: neither the state file nor the memory file is written
+unchanged() {
+    local before sum
+    before=$(stamp) sum=$(memsum)
+    "$2" "$3"
+    ok "$([ "$before" = "$(stamp)" ] && [ "$sum" = "$(memsum)" ] && echo yes)" "$1"
+}
+shows='(has("tool") or has("target")) | tostring'
+ev "$(prompt 'use tools')"
+expect "model and mode" '.model + " " + .mode' 'claude-x default'
+expect "a new turn shows no tool" "$shows" false
+ev "{\"session_id\":\"$sid\",\"cwd\":\"/home/u/code/demo-app\",\"permission_mode\":\"plan\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"use tools\"}"
+expect "the model is remembered, the mode is the event's" '.model + " " + .mode' 'claude-x plan'
+read_a=$(pre Read '{"file_path":"/home/u/code/demo-app/a.rs"}')
+unchanged "normal mode: a tool that starts writes nothing" ev "$read_a"
+unchanged "normal mode: a batch's end while working writes nothing" ev "$(batch)"
+sum=$(memsum)
+act "$read_a"
+expect "activity: the tool that starts" '.state + ": " + .detail + " | " + .tool + " " + .target' 'working: use tools | Read /home/u/code/demo-app/a.rs'
+expect "the rest of the file stays" '.model + " " + .mode + " " + .project' 'claude-x plan demo-app'
+ok "$([ "$sum" = "$(memsum)" ] && echo yes)" "the memory file is byte for byte as it was"
+unchanged "normal mode: its end writes nothing" ev "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/a\"},\"tool_response\":{}}"
+long=$(head -c 300 /dev/zero | tr '\0' 'a')
+act "$(pre Bash "$(jq -cn --arg c "$long"$'\nsecond' '{command: $c}')")"
+expect "a long command: one line of 200" '.tool + " " + (.target | length | tostring) + " " + (.target | test("second") | tostring)' 'Bash 200 false'
+act "$(pre TodoWrite '{"todos":[]}')"
+expect "a tool with no target keeps none of the last one" '.tool + " " + (has("target") | tostring)' 'TodoWrite false'
+sum=$(memsum)
+act "$(batch)"
+expect "activity: the batch ends, no tool" '.state + " " + ((has("tool") or has("target")) | tostring)' 'working false'
+ok "$([ "$sum" = "$(memsum)" ] && echo yes)" "again without touching the memory file"
+unchanged "activity: a question's PreToolUse is not its business" act "$(pre AskUserQuestion '{"questions":[{"question":"Which?"}]}')"
+unchanged "activity: nor is any other event" act "$(stop)"
+ev "$(prompt 'time the tools')"
+sleep 1.2
+act "$read_a"
+expect "an activity write says how long by now" '.elapsed | (. >= 1 and . < 30) | tostring' true
+sleep 1.1
+act "$(batch)"
+expect "at the batch's end too" '.elapsed | (. >= 2 and . < 30) | tostring' true
+
+act "$read_a"
+multi=$'make one &&\n\tmake "two"\nmake three'
+ev "$(asks Bash "$(jq -cn --arg c "$multi" '{command: $c}')")"
+expect "a normal write that follows wins; the waiting command is whole" '.state + "|" + .tool + "|" + .target' "waiting_permission|Bash|$multi"
+unchanged "activity while a permission waits: a tool starts" act "$read_a"
+unchanged "activity while a permission waits: a batch ends" act "$(batch)"
+ev "$(asks Bash "$(jq -cn --arg c "$(head -c 2500 /dev/zero | tr '\0' 'c')" '{command: $c}')")"
+expect "a waiting command is cut at 2000" '.target | length' 2000
+
+# a late activity write and a permission request, both waiting for the writers' lock
+ev "$(prompt 'race')"
+flock "$memory.lock" sleep 1 &
+holder=$!
+sleep 0.2
+printf '%s' "$read_a" | "$hook" "$out" --activity &
+late=$!
+sleep 0.2
+ev "$(asks Write '{"file_path":"/n"}')"
+wait "$holder" "$late"
+settle
+expect "a late activity write hides nothing" '.state + " " + .tool' 'waiting_permission Write'
+
+ev "$(pre AskUserQuestion '{"questions":[{"question":"Which?","options":[{"label":"One"},{"label":"Two"},{"label":"3"},{"label":"4"},{"label":"5"},{"label":"6"},{"label":"7"}]}]}')"
+expect "a question's options, six at most" '.state + " " + (.options | join(","))' 'waiting_question One,Two,3,4,5,6'
+expect "a question shows no tool" "$shows" false
+unchanged "activity while a question waits: a tool starts" act "$read_a"
+unchanged "activity while a question waits: a batch ends" act "$(batch)"
+ev "$(stop)"
+expect "done: no tool, no options" '.state + " " + ((has("tool") or has("target") or has("options")) | tostring)' 'done false'
+unchanged "activity while done: a tool starts" act "$read_a"
+unchanged "activity while done: a batch ends" act "$(batch)"
+ev "{$(base),\"hook_event_name\":\"Interrupt\",\"source\":\"user\"}"
+unchanged "activity while idle: a tool starts" act "$read_a"
+unchanged "activity while idle: a batch ends" act "$(batch)"
+ev "{$(base),\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}"
+sleep 0.2
+act "$read_a"
+act "$(batch)"
+ok "$([ ! -e "$out/$sid.json" ] && [ -z "$(ls -A "$work/run/rustyisland-claude")" ] && echo yes)" "activity with no memory file: nothing is made"
+
+echo "== the hook: how long the turn takes"
+ev "{$(base),\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}"
+ev "$(start startup)"
+expect "no prompt yet: no elapsed" 'has("elapsed")' false
+ev "$(prompt 'time it')"
+expect "at the prompt" .elapsed 0
+sleep 1.2
+ev "$(stop)"
+expect "at the end, how long it took" '.elapsed | (. >= 1 and . < 30 and . == floor) | tostring' true
+ev "{$(base),\"hook_event_name\":\"Interrupt\",\"source\":\"user\"}"
+expect "after Interrupt: no elapsed" '.state + " " + (has("elapsed") | tostring)' 'idle false'
+
+echo "== the hook: how full the context is"
+transcript=$work/transcript.jsonl
+stop_of() { printf '{"session_id":"%s","transcript_path":"%s","cwd":"/home/u/code/demo-app","hook_event_name":"Stop","context_window":{"context_window_size":200000},"last_assistant_message":"Counted."}' "$sid" "$1"; }
+counted='(.context_used // "none" | tostring) + " of " + (.context_size // "none" | tostring)'
+{
+    head -c 200000 /dev/zero | tr '\0' 'z'
+    printf '\n{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}\n'
+    printf '{"type":"assistant","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300,"output_tokens":9999}}}\n'
+    printf '{"type":"user","message":{"content":"the \\"usage\\" of it"}}\n'
+} >"$transcript"
+ev "$(stop_of "$transcript")"
+expect "Stop counts the transcript's last usage" "$counted" '2310 of 200000'
+ev "$(prompt again)"
+expect "and later files repeat it" "$counted" '2310 of 200000'
+printf '{"toolUseResult":{"usage":{"input_tokens":5}}}\n' >>"$transcript"
+ev "$(stop_of "$transcript")"
+expect "a last usage of another shape: neither field" "$counted" 'none of none'
+ev "$(stop_of /t)"
+expect "no transcript: neither field" "$counted" 'none of none'
+
+echo "== the hook: the island answers a permission request"
+export CLAUDE_CODE_ENTRYPOINT=claude-vscode
+answers=$out/answers
+request=$(asks Bash '{"command":"make all"}')
+allow='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+deny='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in the island."}}}'
+# ask_start [json]: the hook in the background, as Claude Code runs it; what it prints is kept
+ask_start() {
+    printf '%s' "${1:-$request}" >"$work/request.json"
+    "$hook" "$out" <"$work/request.json" >"$work/stdout" 2>"$work/stderr" &
+    hook_pid=$!
+}
+# waits for a new request to be in the state file (an ended session's may still stand there), and puts its id in $asked
+ask_id() {
+    local n=0 last=${asked:-}
+    while [ $n -lt 200 ]; do
+        asked=$(jq -r '.ask // empty' "$out/$sid.json" 2>/dev/null)
+        [ -n "$asked" ] && [ "$asked" != "$last" ] && return
+        sleep 0.02
+        n=$((n + 1))
+    done
+}
+ack() { ask_id; : >"$answers/$asked.seen"; }
+answer() { printf '{"v":1,"id":"%s","behavior":"%s"}' "${2:-$asked}" "$1" >"$answers/answer.tmp" && mv "$answers/answer.tmp" "$answers/$asked.json"; }
+running() { kill -0 "$hook_pid" 2>/dev/null; }
+# ask_end <what> <expected output>: the hook must end by itself, and say exactly that
+ask_end() {
+    local n=0 rc=none got
+    while running && [ $n -lt 250 ]; do sleep 0.02; n=$((n + 1)); done
+    if running; then kill -KILL "$hook_pid"; fi
+    wait "$hook_pid"
+    rc=$?
+    settle
+    got=$(cat "$work/stdout")
+    ok "$([ $rc -eq 0 ] && [ "$got" = "$2" ] && [ ! -s "$work/stderr" ] && echo yes)" "$1: exit $rc [$got] $(cat "$work/stderr")"
+}
+no_files() { ok "$([ -z "$(ls -A "$answers")" ] && echo yes)" "$1: its files are gone"; }
+
+ev "$(prompt 'ask me')"
+ev "$request"
+expect "no answers folder: nothing offered, at once" '.state + " " + ((has("ask") or has("ask_wait")) | tostring)' 'waiting_permission false'
+mkdir -p "$answers"
+CLAUDE_CODE_ENTRYPOINT=cli ev "$request"
+expect "a terminal: nothing offered" '.state + " " + (has("ask") | tostring)' 'waiting_permission false'
+ev "$(asks AskUserQuestion '{"questions":[{"question":"Which?"}]}')"
+ok "$([ -z "$(ls -A "$answers")" ] && echo yes)" "AskUserQuestion: nothing offered"
+
+ev "$(prompt 'ask me')"
+t0=$(date +%s%N)
+ask_start
+ask_end "nobody acknowledges" ''
+ms=$((($(date +%s%N) - t0) / 1000000))
+ok "$([ $ms -ge 1900 ] && [ $ms -lt 4500 ] && echo yes)" "after about two seconds: $ms ms"
+expect "the offer is taken out" '.state + " " + .target + " " + ((has("ask") or has("ask_wait")) | tostring)' 'waiting_permission make all false'
+
+for entry in claude-vscode claude-desktop sdk-py; do
+    ev "$(prompt 'ask me')"
+    CLAUDE_CODE_ENTRYPOINT=$entry ask_start
+    ack
+    expect "$entry: offered" '.state + " " + (.ask | test("^[0-9a-f]{32}$") | tostring) + " " + (.ask_wait | tostring)' 'waiting_permission true 3600'
+    answer allow
+    ask_end "$entry: allowed" "$allow"
+    expect "back at work, the tool runs" '.state + ": " + .detail + " | " + .tool + " " + .target + " " + ((has("ask") or has("ask_wait")) | tostring)' 'working: ask me | Bash make all false'
+    no_files "$entry"
+done
+ev "$(prompt 'ask me')"
+ask_start
+ack
+answer deny
+ask_end "denied" "$deny"
+expect "back at work, no tool" '.state + ": " + .detail + " " + ((has("tool") or has("ask")) | tostring)' 'working: ask me false'
+no_files "denied"
+
+ask_start
+ack
+answer allow
+ask_end "allowed once more" "$allow"
+act "$(batch)"
+expect "its batch ends: the allowed tool goes" '.state + " " + ((has("tool") or has("target")) | tostring)' 'working false'
+# the ten-minute refresh, made due by hand; it can only be once the machine has been up that long
+if [ "$(cut -d. -f1 /proc/uptime)" -ge 600 ]; then
+    sed -i '2s/.*/0/' "$memory"
+    ev "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\",\"tool_input\":{},\"tool_response\":{}}"
+    expect "and the refresh does not bring it back" '.state + " " + ((has("tool") or has("target")) | tostring)' 'working false'
+fi
+
+ask_start
+ack
+for bad in "$(printf '{"v":1,"id":"%032d","behavior":"allow"}' 0)" 'not json' "{\"v\":2,\"id\":\"$asked\",\"behavior\":\"allow\"}" \
+    "{\"v\":1,\"id\":\"$asked\",\"behavior\":\"yes\"}" "{\"v\":1,\"id\":\"$asked\",\"behavior\":\"allow\"} trailing" '[]'; do
+    printf '%s' "$bad" >"$answers/$asked.json"
+    sleep 0.7
+    ok "$(running && [ ! -e "$answers/$asked.json" ] && [ ! -s "$work/stdout" ] && echo yes)" "not an answer, deleted: ${bad:0:60}"
+done
+answer allow
+ask_end "then a real one" "$allow"
+
+session_file busy
+ev "$(prompt 'ask me')"
+ask_start
+ack
+sleep 0.6
+ok "$(running && echo yes)" "a session file that never said waiting is not believed"
+session_file waiting
+sleep 0.6
+ok "$(running && echo yes)" "the session waits: so does the hook"
+session_file busy
+ask_end "answered in the session's window" ''
+expect "the island is told" '.state + ": " + .detail + " " + ((has("tool") or has("ask")) | tostring)' 'working: ask me false'
+no_files "answered in the window"
+# pretty-printed, and answered before the island has even acknowledged
+printf '{\n  "sessionId": "%s",\n  "status": "waiting"\n}\n' "$sid" >"$about"
+ask_start
+ask_id
+sleep 0.3
+printf '{\n  "sessionId": "%s",\n  "status": "idle"\n}\n' "$sid" >"$about"
+ask_end "answered in the window before the acknowledgement" ''
+expect "the island is told as well" '.state + " " + (has("ask") | tostring)' 'working false'
+rm -f "${about:?}"
+
+ask_start
+ack
+ev "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"make all\"},\"tool_response\":{}}"
+ask_end "a later event of the session" ''
+expect "its state stays" '.state + " " + (has("ask") | tostring)' 'working false'
+no_files "a later event"
+
+ask_start
+ack
+first=$asked
+first_pid=$hook_pid
+printf '%s' "$(asks Write '{"file_path":"/n"}')" >"$work/request2.json"
+"$hook" "$out" <"$work/request2.json" >"$work/stdout2" 2>"$work/stderr2" &
+second_pid=$!
+n=0
+while kill -0 "$first_pid" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.02; n=$((n + 1)); done
+ok "$(! kill -0 "$first_pid" 2>/dev/null && [ ! -s "$work/stdout" ] && [ ! -e "$answers/$first.seen" ] && echo yes)" "a newer request ends the older wait"
+hook_pid=$second_pid
+ack
+answer allow
+n=0
+while running && [ $n -lt 250 ]; do sleep 0.02; n=$((n + 1)); done
+settle
+ok "$([ "$asked" != "$first" ] && [ "$(cat "$work/stdout2")" = "$allow" ] && echo yes)" "and is answered itself"
+
+ask_start
+ack
+kill -TERM "$hook_pid"
+ask_end "SIGTERM" ''
+no_files "SIGTERM"
+
+ask_start
+ack
+ev "{$(base),\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}"
+ask_end "the session ends" ''
+no_files "the session ends"
+ok "$([ ! -e "$out/$sid.json" ] && echo yes)" "and no state file is left"
+rmdir "$answers"
+unset CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR CLAUDE_PID
+
 # ---- the installer, each time with a config folder of its own ----
 ours='any(.hooks[]?; (.command // "") | contains("rustyisland-state.sh"))'
 same() { [ "$(jq -S -c . "$1")" = "$(jq -S -c . "$2")" ]; }
@@ -190,10 +515,11 @@ echo "== the installer: a copy of your own settings"
 cfg=$work/c2
 mkdir -p "$cfg"
 if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ]; then
-    cp "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" "$work/own.json"
+    # without this hook's own entries: it may well be installed already
+    without_ours "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" >"$work/own.json"
     cp "$work/own.json" "$cfg/settings.json"
     inst --dir "$out" >/dev/null 2>&1; rc=$?
-    ok "$([ $rc -eq 0 ] && [ "$(count_ours "$cfg/settings.json")" = 12 ] && echo yes)" "install: 12 entries of ours"
+    ok "$([ $rc -eq 0 ] && [ "$(count_ours "$cfg/settings.json")" = 14 ] && echo yes)" "install: 14 entries of ours"
     ok "$([ "$(without_ours "$cfg/settings.json")" = "$(jq -S -c . "$work/own.json")" ] && echo yes)" "everything that was there is still there, unchanged"
     ok "$(cmp -s "$cfg/settings.json.before-rustyisland" "$work/own.json" && echo yes)" "the file as it was is kept beside it, byte for byte"
     sum=$(sha256sum <"$cfg/settings.json")
@@ -206,11 +532,34 @@ else
     echo "     (no settings.json of yours here: skipped)"
 fi
 
+echo "== the installer: what it registers, and over an older install"
+cfg=$work/c12
+inst --dir "$out" >/dev/null 2>&1
+groups() { jq -c "[.hooks.$1[] | [.matcher, .hooks[0].timeout, .hooks[0].async, (.hooks[0].command | endswith(\" --activity\"))]]" "$cfg/settings.json"; }
+ok "$([ "$(count_ours "$cfg/settings.json")" = 14 ] && echo yes)" "fourteen entries"
+ok "$([ "$(groups PreToolUse)" = '[["AskUserQuestion",5,null,false],[null,5,true,true]]' ] && echo yes)" "PreToolUse: the question, and every tool without waiting"
+ok "$([ "$(groups PostToolBatch)" = '[[null,5,null,false],[null,5,true,true]]' ] && echo yes)" "PostToolBatch: once waited for, once not"
+ok "$([ "$(jq -r '.hooks.PreToolUse | .[1].hooks[0].command == .[0].hooks[0].command + " --activity"' "$cfg/settings.json")" = true ] && echo yes)" "the same hook and folder, with --activity"
+ok "$([ "$(jq -c '[.hooks | to_entries[] | .key as $k | .value[].hooks[] | select(.timeout != 5) | [$k, .timeout]]' "$cfg/settings.json")" = '[["PermissionRequest",3630]]' ] && echo yes)" "PermissionRequest has 3630 seconds, the others 5"
+cp "$cfg/settings.json" "$work/c12.json"
+# as first installed: twelve entries, every timeout 5
+first='.hooks |= with_entries(.value |= map(select(.hooks[0].async != true))) | .hooks.PermissionRequest[0].hooks[0].timeout = 5'
+# as the version in between installed: twelve, and every tool waited for
+between='.hooks |= with_entries(.value |= map(select(.hooks[0].async != true))) | del(.hooks.PreToolUse[0].matcher)'
+for older in "$first" "$between"; do
+    jq "$older" "$work/c12.json" >"$cfg/settings.json"
+    ok "$([ "$(count_ours "$cfg/settings.json")" = 12 ] && echo yes)" "an older form: 12 entries"
+    inst --dir "$out" >/dev/null 2>&1
+    ok "$([ "$(count_ours "$cfg/settings.json")" = 14 ] && same "$cfg/settings.json" "$work/c12.json" && echo yes)" "is replaced, not doubled"
+done
+inst --remove >/dev/null 2>&1
+ok "$([ "$(jq -c . "$cfg/settings.json")" = '{}' ] && echo yes)" "remove takes out both kinds"
+
 echo "== the installer: settings of other kinds"
 cfg=$work/c3
 inst --dir "$work/old-island" >/dev/null 2>&1
 inst --dir "$out" >/dev/null 2>&1
-ok "$([ "$(count_ours "$cfg/settings.json")" = 12 ] && ! grep -q old-island "$cfg/settings.json" && echo yes)" "an older install with another folder is replaced"
+ok "$([ "$(count_ours "$cfg/settings.json")" = 14 ] && ! grep -q old-island "$cfg/settings.json" && echo yes)" "an older install with another folder is replaced"
 cfg=$work/c4
 mkdir -p "$cfg"
 cat >"$cfg/settings.json" <<'J'
@@ -227,7 +576,7 @@ J
 cp "$cfg/settings.json" "$work/c4.json"
 inst --dir "$out" >/dev/null 2>&1
 ok "$([ "$(jq -c '.hooks.Stop[0]' "$cfg/settings.json")" = '{"hooks":[{"type":"command","command":"notify-send done"}]}' ] && echo yes)" "a group shared with another hook keeps the other one"
-ok "$([ "$(jq -r '.hooks.PreToolUse | length' "$cfg/settings.json")" = 2 ] && [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$cfg/settings.json")" = my-guard ] && [ "$(jq -c 'keys_unsorted' "$cfg/settings.json")" = '["model","hooks","permissions"]' ] && echo yes)" "other hooks stay first, the other settings keep their order"
+ok "$([ "$(jq -r '.hooks.PreToolUse | length' "$cfg/settings.json")" = 3 ] && [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$cfg/settings.json")" = my-guard ] && [ "$(jq -c 'keys_unsorted' "$cfg/settings.json")" = '["model","hooks","permissions"]' ] && echo yes)" "other hooks stay first, the other settings keep their order"
 inst --remove >/dev/null 2>&1
 jq 'del(.hooks.Stop[0].hooks[1])' "$work/c4.json" >"$work/c4-expected.json"
 ok "$(same "$cfg/settings.json" "$work/c4-expected.json" && echo yes)" "remove takes only ours out"
@@ -242,7 +591,7 @@ mkdir -p "$cfg" "$work/dotfiles"
 echo '{"model":"x"}' >"$work/dotfiles/claude-settings.json"
 ln -s "$work/dotfiles/claude-settings.json" "$cfg/settings.json"
 inst --dir "$out" >/dev/null 2>&1
-ok "$([ -L "$cfg/settings.json" ] && [ "$(count_ours "$work/dotfiles/claude-settings.json")" = 12 ] && echo yes)" "settings.json that is a link stays a link"
+ok "$([ -L "$cfg/settings.json" ] && [ "$(count_ours "$work/dotfiles/claude-settings.json")" = 14 ] && echo yes)" "settings.json that is a link stays a link"
 cfg=$work/c7
 odd="$work/it's here/claude"
 mkdir -p "$odd"

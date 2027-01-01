@@ -8,6 +8,9 @@
 #
 # Run it where Claude Code runs: inside WSL for the sessions there. Other hooks in the settings stay as they are; only
 # the entries that run this hook are added, replaced or removed. The settings as they were are kept beside the file.
+# The hook has 5 seconds for each event, and an hour for a permission request, which it may wait on for the island's
+# answer. Beside them, when a tool starts and when a batch ends, it runs once more to show what is at work, and Claude
+# Code does not wait for that.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +30,7 @@ while [ $# -gt 0 ]; do
         shift
         ;;
     -h | --help)
-        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -98,25 +101,30 @@ jq --arg mark "$mark" --arg command "$command" '
                 else . end)
             | if (.hooks | length) == 0 then del(.hooks) else . end
         end;
-    def add($event; $matcher):
-        .hooks[$event] = (.hooks[$event] // [])
-            + [(if $matcher == null then {} else {matcher: $matcher} end) + {hooks: [{type: "command", command: $command, timeout: 5}]}];
+    def group($event; $group): .hooks[$event] = (.hooks[$event] // []) + [$group];
+    def run: {type: "command", command: $command, timeout: 5};
+    def add($event): group($event; {hooks: [run]});
+    # shows what is at work; async, so that no tool waits for it
+    def activity($event): group($event; {hooks: [run + {command: ($command + " --activity"), async: true}]});
     (if has("hooks") and (.hooks | length) == 0 then "empty" else "" end) as $was
     | strip
     | if $was == "empty" and (has("hooks") | not) then .hooks = {} else . end
     | if $command == "" then . else
-        add("SessionStart"; null)
-        | add("UserPromptSubmit"; null)
-        | add("PermissionRequest"; null)
-        | add("PreToolUse"; "AskUserQuestion")
-        | add("PostToolUse"; null)
-        | add("PostToolUseFailure"; null)
-        | add("PostToolBatch"; null)
-        | add("PermissionDenied"; null)
-        | add("Stop"; null)
-        | add("StopFailure"; null)
-        | add("Interrupt"; null)
-        | add("SessionEnd"; null)
+        add("SessionStart")
+        | add("UserPromptSubmit")
+        # longer than the hook waits for an answer from the island
+        | group("PermissionRequest"; {hooks: [run + {timeout: 3630}]})
+        | group("PreToolUse"; {matcher: "AskUserQuestion", hooks: [run]})
+        | add("PostToolUse")
+        | add("PostToolUseFailure")
+        | add("PostToolBatch")
+        | add("PermissionDenied")
+        | add("Stop")
+        | add("StopFailure")
+        | add("Interrupt")
+        | add("SessionEnd")
+        | activity("PreToolUse")
+        | activity("PostToolBatch")
       end
     ' "$settings" >"$new"
 [ -s "$new" ] || { echo "could not work out the new settings: $settings left as it is" >&2; exit 1; }
