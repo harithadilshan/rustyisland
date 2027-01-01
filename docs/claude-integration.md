@@ -10,7 +10,10 @@ where the new code has to be hooked in.
 ## Branches
 
 - `main` mirrors upstream and never gets the fork's commits.
-- `claude-integration` is `main` plus the fork's commits.
+- `claude-integration` is `main` plus the fork's commits: the fork on the latest upstream release.
+- `claude-integration-<version>` keeps the fork as it was on an earlier upstream release
+  (`claude-integration-1.0.5`). Such a branch is made when a newer release comes, just before `claude-integration` is
+  put onto it, and is not changed after that.
 
 ## What is built
 
@@ -72,8 +75,8 @@ hidden.
 
 **The Claude tab**, the last in the tab bar before the gear. Its icon is Claude's mark, in the plain colours of the
 other tabs' icons.
-The tab has one line that sums the sessions up ("1 waiting", "2 working", "5 open") and a card for each of them, in the
-order under "Order of the list" below:
+The tab has one line that sums the sessions up ("1 waiting", "2 working", "5 open"), with the "Popups" switch at its
+right end (see "The switches" below), and a card for each session, in the order under "Order of the list" below:
 
 - **A ring** around the icon of the program the session runs in: Visual Studio Code, a terminal, the Claude app. An arc
   goes round while the session works; the ring is amber and breathes while it waits for you; it is green once the
@@ -140,17 +143,21 @@ one has come by yet.
 
 ## The switches
 
-The island's Settings tab has two switches at the right end of the "Tabs" row, both on at first:
+The fork has two switches, both on at first:
 
-- **Claude.** Off, the island shows nothing of Claude Code: no tab, no peek, no line in the closed island. The state
-  files are still read and the expired ones deleted, so the tab is there again the moment it is switched back on.
-- **Popups.** Off, a session that starts to wait or finishes opens no peek and makes no sound. The line in the closed
-  island and the tab stay, and the session's card still gets its dot. With "Claude" off this switch has nothing to act
-  on and is shown dimmed. It is about the sessions only: the "Popups" switch in the Notifications tab is upstream's
-  and holds back the peek of every notification, a session's too.
+- **The Claude tab's switch**, in the island's Settings tab: the last of the icons in the "Tabs" row, with Claude's
+  mark, beside the switches of the island's own tabs. Off, the island shows nothing of Claude Code: no tab, no peek,
+  no line in the closed island. The state files are still read and the expired ones deleted, so the tab is there again
+  the moment it is switched back on.
+- **Popups**, at the right of the Claude tab's own header, in the look of the Notifications tab's switch of that name.
+  Off ("Popups off"), a session that starts to wait or finishes opens no peek and makes no sound. The line in the
+  closed island and the tab stay, and the session's card still gets its dot. It is about the sessions only: the
+  "Popups" switch in the Notifications tab is upstream's and holds back the peek of every notification, a session's
+  too.
 
-They stand in that row, and not in one of their own, because the Settings page has no line to spare: it fills the open
-island, which is as tall as upstream lets it get, and one more row would make the page scroll.
+Up to upstream 1.0.5 both stood as words at the right end of the "Tabs" row. Upstream 1.0.6 put its own Sound switch
+there, and the row has room for one more icon and no more; the Settings page has no line to spare for a row of the
+fork's own, because it fills the open island, which is as tall as upstream lets it get.
 
 They are kept in `claude.toml` in the island's data folder, beside the island's `settings.toml`:
 
@@ -160,7 +167,7 @@ popups = true
 answers = true
 ```
 
-`sessions` is the "Claude" switch. `answers` has no switch in the Settings tab yet: it says whether the island takes
+`sessions` is the Claude tab's switch and `popups` the one in the tab's header. `answers` has no switch yet: it says whether the island takes
 the answers to permission requests (see "Answers" under "The state files"). A switch the file leaves out is on, and so
 are all of them when the file is missing or cannot be read. The file is read when the island starts; a change made by
 hand counts from the next start. It is a file of its own because `settings.toml` is upstream's: the store's build
@@ -205,8 +212,8 @@ the start:
 | `crates/island-core/src/claude/setup.rs` | Puts the hook into the text of Claude Code's settings on Windows and takes it out, keeping the order of everything else. And writes the script that installs the hook inside WSL. Unit-tested. |
 | `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its window to the front. The switches as they are now, with their file. The folder for answers, with the island's acknowledgement of each request. And the plan's figures, from where Claude Code leaves them. |
 | `crates/rustyisland/src/win/claude_hook.rs` | The island's program as Claude Code's hook on Windows: reads the event, applies the rules to the session's file, waits for an answer where the island may give one. And `claude-install`, which writes the settings, and the installing of the hook inside WSL: the program carries `claude-hooks/state.sh` and `install.sh` with it as they were when it was built. |
-| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the news it raises, the closed island, a click on a session, and the two switches in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
-| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, the line of the plan's figures, and the lines of the empty tab that connect Claude Code. |
+| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the news it raises, the closed island, a click on a session, and the tab's switch in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
+| `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, Allow and Deny on a card, the line of the plan's figures, the "Popups" switch in its header, and the lines that connect Claude Code. |
 | `crates/rustyisland/src/app/claude/toast.rs` | The card for a session's news where the island peeks, and the size it gives the peek. |
 | `crates/rustyisland/src/app/claude/art.rs` | Your own pictures for the rings, from a folder beside the island's settings: reading them, and stepping through an animated one. |
 | `crates/rustyisland/src/app/claude/ring.rs` | The ring around a session's icon, the programs' icons as Windows has them, and Claude's mark from a file on the PC. |
@@ -248,7 +255,7 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/app.rs` | one call in `render`, after upstream asks for its next frame | keeps the island drawn anew while a ring of the fork's turns or a time counts |
 | `crates/rustyisland/src/app.rs` | a `continue` at the top of the loop in `notifications_body` | a session's notification is not listed among the notifications; its card says the same |
 | `crates/rustyisland/src/app.rs` | an early return at the top of `rows_in_tab` | the height of the open island counts the tab's cards, and not a session's notification |
-| `crates/rustyisland/src/app.rs` | one line in `settings_body`, after the loop that fills the row of tabs | puts the two switches at the end of that row |
+| `crates/rustyisland/src/app.rs` | one line in `settings_body`, after the loop that fills the row of tabs | puts the switch of the fork's tab after the switches of the island's own tabs |
 
 ## The state files
 
@@ -776,15 +783,24 @@ the check, and neither was going back to upstream's build.
 
 ```powershell
 git fetch upstream --tags
+git branch claude-integration-1.0.5 claude-integration   # the fork as it is, named after the release it stands on
+git push origin claude-integration-1.0.5
 git switch main
 git merge --ff-only upstream/main
+git push origin main
 git switch claude-integration
 git rebase main
 ```
 
+The second and third line keep the fork as it was on the older release, under a name of its own; take the number of
+the release it stands on. `git rebase` then writes the fork's commits anew on top of the new release, so nothing of
+the old line is lost when `claude-integration` is pushed over it at the end.
+
 A conflict can only come up in the commits that touch upstream's files (the table above). Those commits are small and
 hold nothing but the hook-in lines: take upstream's side of the file, put the marked lines back in, and continue the
-rebase. Then check the result the way upstream's CI does:
+rebase. From 1.0.5 to 1.0.6 there was one, in the Settings tab's row of tabs, which upstream had rebuilt. A release
+can also take away the room the fork's own parts stood in, as that one did for the two switches; that is then a
+change to the fork's own files, in a commit of its own on top. Then check the result the way upstream's CI does:
 
 ```powershell
 cargo test --workspace
@@ -792,4 +808,8 @@ cargo build --release -p rustyisland
 ```
 
 Then put the new build in the place of the one that runs, with the lines for a newer build under "A build in a folder
-of its own".
+of its own", and push the branch over its older self:
+
+```powershell
+git push --force-with-lease origin claude-integration
+```
