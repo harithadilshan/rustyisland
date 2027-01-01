@@ -2415,6 +2415,10 @@ impl IslandView {
     }
 
     fn mini_active(&self, now: f64) -> bool {
+        // claude-integration: a session that waits for the user keeps the closed island up
+        if self.claude_waiting_shown() {
+            return true;
+        }
         if self.island.hidden() {
             return self.mini_flash_reveal(now) || self.timer_done_reveal(now);
         }
@@ -8792,6 +8796,9 @@ impl Render for IslandView {
                     .child(self.osd_content(now)),
             );
         } else if tuck_v >= 0.5 {
+        } else if let Some(waiting) = self.claude_mini(mini_v, now, window, cx) {
+            // claude-integration: while a session waits for the user, the closed island says so
+            shape = shape.child(waiting);
         } else if mini_v > 0.5 && (!self.island.hidden() || self.island.hidden_soft()) {
             let rev_alpha = if self.island.hidden() {
                 1.0
