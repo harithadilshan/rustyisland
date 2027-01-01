@@ -1,0 +1,214 @@
+//! Watches the folder in which Claude Code's hooks keep one state file per session, and tells the views which sessions
+//! there are and which of them have just come to need the user.
+//! Not in upstream rustyisland: this file belongs to the fork's claude-integration (`docs/claude-integration.md`).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use island_core::claude::{self, Session};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
+};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::HSTRING;
+
+use super::log::log;
+use super::{Event, Tx, unix_now};
+
+/// A session file is a few hundred bytes; what is far larger is something else.
+const MAX_FILE: u64 = 64 * 1024;
+/// With nothing written the list still changes: a session fades, a dead one's file expires.
+const RESCAN: Duration = Duration::from_secs(30);
+/// How often the folder is read while Windows does not report its changes.
+const POLL: Duration = Duration::from_secs(2);
+/// A hook writes a temporary file and renames it: one reading for the two changes.
+const SETTLE: Duration = Duration::from_millis(30);
+/// A hook's temporary file lives for milliseconds; one this old was left behind by a hook that was killed.
+const STALE_TMP_SECS: u64 = 60;
+
+/// Where the hooks write: `claude` in the island's data folder, so it follows a portable copy. A hook writes only while
+/// the folder is there and only this program makes it, so without this build nothing is written anywhere.
+pub fn dir() -> Option<PathBuf> {
+    Some(crate::app::data_dir()?.join("claude"))
+}
+
+pub fn spawn(tx: Tx) {
+    let Some(dir) = dir() else { return };
+    let _ = std::thread::Builder::new().name("ri-claude".into()).spawn(move || {
+        let signed_in = signed_in();
+        let mut watch = None;
+        let mut started = false;
+        let mut shown: Option<Vec<Session>> = None;
+        let mut skipped = Vec::new();
+        loop {
+            // at the start, and again when the folder was deleted under us
+            if watch.is_none() {
+                let _ = std::fs::create_dir_all(&dir);
+                watch = Watch::open(&dir);
+            }
+            if !started {
+                started = true;
+                let how = if watch.is_some() { "watching" } else { "not watched by Windows, reading every 2 s:" };
+                // the time the ageing rule goes by, for whoever wonders where a session went
+                let since = if signed_in > 0 { format!("signed in at {signed_in}") } else { "sign-in time unknown".into() };
+                log(&format!("claude: {how} {} ({since})", dir.display()));
+            }
+            let sessions = scan(&dir, unix_now(), signed_in, &mut skipped);
+            if shown.as_ref() != Some(&sessions) {
+                // what was already there when the island started is not news
+                let alerts = shown.as_deref().map(|before| claude::alerts(before, &sessions)).unwrap_or_default();
+                log_changes(shown.as_deref().unwrap_or_default(), &sessions);
+                shown = Some(sessions.clone());
+                if !tx.send(Event::Claude { sessions, alerts }) {
+                    return;
+                }
+            }
+            match &watch {
+                Some(w) => {
+                    if !w.wait(RESCAN) {
+                        watch = None;
+                    }
+                }
+                None => std::thread::sleep(POLL),
+            }
+        }
+    });
+}
+
+/// Reads every session file, and clears away what nothing will write again: the files of dead sessions and the
+/// temporary files of killed hooks. `skipped` remembers the files that could not be read, so each is logged once.
+fn scan(dir: &Path, now: u64, signed_in: u64, skipped: &mut Vec<(PathBuf, u64)>) -> Vec<Session> {
+    let mut list = Vec::new();
+    let mut unread = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let written = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(now, |d| d.as_secs());
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("json") => {}
+            Some("tmp") => {
+                if now.saturating_sub(written) >= STALE_TMP_SECS {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        if claude::expired(written, now, signed_in) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if meta.len() > MAX_FILE {
+            continue;
+        }
+        // Not readable right now (a program that does not rename is in the middle of writing it): its next change is
+        // reported like any other, and it is read then.
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        match claude::parse(&text, written) {
+            Ok(session) => list.push(session),
+            Err(e) => {
+                let file = (path, written);
+                if !skipped.contains(&file) {
+                    log(&format!("claude: {} skipped: {e}", file.0.file_name().unwrap_or_default().to_string_lossy()));
+                }
+                unread.push(file);
+            }
+        }
+    }
+    *skipped = unread;
+    claude::arrange(&mut list, now);
+    list
+}
+
+/// One line per session that changed its state, came or went. Not what it asks or answers: that stays out of the log.
+fn log_changes(before: &[Session], now: &[Session]) {
+    let name = |s: &Session| format!("{} ({})", s.project, s.id.chars().take(8).collect::<String>());
+    for s in now {
+        if !before.iter().any(|b| b.id == s.id && b.state == s.state) {
+            log(&format!("claude: {} {:?}", name(s), s.state));
+        }
+    }
+    for b in before {
+        if !now.iter().any(|s| s.id == b.id) {
+            log(&format!("claude: {} gone", name(b)));
+        }
+    }
+}
+
+/// Windows' own notice that something in a folder changed.
+struct Watch(HANDLE);
+
+impl Watch {
+    fn open(dir: &Path) -> Option<Watch> {
+        let changes = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        unsafe { FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, changes) }.ok().map(Watch)
+    }
+
+    /// Returns when the folder changed or `timeout` has passed. False when the watch is lost (the folder was deleted).
+    fn wait(&self, timeout: Duration) -> bool {
+        match unsafe { WaitForSingleObject(self.0, timeout.as_millis() as u32) } {
+            WAIT_OBJECT_0 => {
+                // Armed again before the folder is read: what is written during the reading shows as the next change.
+                if unsafe { FindNextChangeNotification(self.0) }.is_err() {
+                    return false;
+                }
+                std::thread::sleep(SETTLE);
+                true
+            }
+            WAIT_TIMEOUT => true,
+            _ => false,
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = FindCloseChangeNotification(self.0);
+        }
+    }
+}
+
+/// When the user signed in to Windows, in Unix seconds; 0 when Windows does not say. Every session from before that is
+/// dead (signing out ends WSL too), while the time since the boot is no measure: a shutdown with fast startup keeps it.
+fn signed_in() -> u64 {
+    // By hand: the `windows` crate has these behind a feature that upstream's Cargo.toml does not switch on.
+    windows_core::link!("wtsapi32.dll" "system" fn WTSQuerySessionInformationW(server : *mut core::ffi::c_void, session : u32, class : i32, buffer : *mut *mut WtsInfo, bytes : *mut u32) -> windows_core::BOOL);
+    windows_core::link!("wtsapi32.dll" "system" fn WTSFreeMemory(memory : *mut core::ffi::c_void));
+    /// `WTSINFOW`; the times are in 100 ns since 1601, UTC.
+    #[repr(C)]
+    struct WtsInfo {
+        state: i32,
+        session: u32,
+        traffic: [u32; 6],
+        station: [u16; 32],
+        domain: [u16; 17],
+        user: [u16; 21],
+        connect: i64,
+        disconnect: i64,
+        last_input: i64,
+        logon: i64,
+        current: i64,
+    }
+    const THIS_SERVER: *mut core::ffi::c_void = core::ptr::null_mut();
+    const THIS_SESSION: u32 = u32::MAX;
+    const WTS_SESSION_INFO: i32 = 24;
+    const UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+
+    let mut info: *mut WtsInfo = core::ptr::null_mut();
+    let mut bytes = 0u32;
+    unsafe {
+        if !WTSQuerySessionInformationW(THIS_SERVER, THIS_SESSION, WTS_SESSION_INFO, &mut info, &mut bytes).as_bool() || info.is_null() {
+            return 0;
+        }
+        let logon = if bytes as usize >= size_of::<WtsInfo>() { (*info).logon / 10_000_000 - UNIX_EPOCH_SECS } else { 0 };
+        WTSFreeMemory(info.cast());
+        // a time that is not in the past is no sign-in time
+        if logon > 0 && (logon as u64) <= unix_now() { logon as u64 } else { 0 }
+    }
+}
