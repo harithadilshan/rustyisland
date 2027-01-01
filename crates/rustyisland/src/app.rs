@@ -1527,6 +1527,8 @@ impl IslandView {
         let shelf_busy = self.shelf_press.is_some() || win::shelf::is_dragging();
         self.island.pointer(now, inside || self.menu_open || shelf_busy);
         self.island.tick(now);
+        // claude-integration: from a session's card the island opens on the fork's tab
+        self.claude_opened(mode_before);
         if (inside && !was_inside) || mode_before != self.island.mode() {
             self.glass.wake();
         }
@@ -2405,8 +2407,8 @@ impl IslandView {
     }
 
     fn mini_active(&self, now: f64) -> bool {
-        // claude-integration: a session that waits for the user keeps the closed island up
-        if self.claude_waiting_shown() {
+        // claude-integration: a session that waits for the user keeps the closed island up, one at work fills it
+        if self.claude_mini_shown() {
             return true;
         }
         if self.island.hidden() {
@@ -2691,6 +2693,8 @@ impl IslandView {
         }
         let h = (self.oh.value(now) as f32).clamp(32.0, l.open.h.max(32.0));
         l.open = RectF::new(l.open.x, l.open.y, l.open.w, h);
+        // claude-integration: a session's news peeks in a card of its own size
+        self.claude_toast_shape(now, &mut l);
         l
     }
 
@@ -8708,6 +8712,9 @@ impl Render for IslandView {
                     // the body takes the overflow while the panel is still growing, so the tabs stay put
                     .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(body)),
             );
+        } else if let Some(toast) = self.claude_toast(peek_v, window, cx) {
+            // claude-integration: a session's news has a card of its own
+            shape = shape.child(toast);
         } else if peek_v > 0.5 {
             if let Some(n) = self.feed.latest() {
                 let n = n.clone();
@@ -8729,9 +8736,9 @@ impl Render for IslandView {
                     .child(self.osd_content(now)),
             );
         } else if tuck_v >= 0.5 {
-        } else if let Some(waiting) = self.claude_mini(mini_v, now, window, cx) {
-            // claude-integration: while a session waits for the user, the closed island says so
-            shape = shape.child(waiting);
+        } else if let Some(session) = self.claude_mini(mini_v, now, window, cx) {
+            // claude-integration: the closed island says that a session waits for the user, or which one works
+            shape = shape.child(session);
         } else if mini_v > 0.5 && (!self.island.hidden() || self.island.hidden_soft()) {
             let rev_alpha = if self.island.hidden() {
                 1.0
