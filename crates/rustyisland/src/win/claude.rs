@@ -257,8 +257,9 @@ pub fn focus_editor(project: &str, source: &str) -> bool {
     true
 }
 
-/// The Claude desktop app, as Windows knows it.
+/// The Claude desktop app as Windows knows it, and what every id of its package begins with.
 pub const DESKTOP_APP: &str = "Claude_pzs8sxrjxfjjc!Claude";
+pub const DESKTOP_APP_FAMILY: &str = "Claude_";
 
 /// Brings the Claude desktop app to the front, for a session that runs in it, as upstream does for an app that has
 /// notified. On a thread of its own: the app may have to be woken from the tray. True: it has been asked to come.
