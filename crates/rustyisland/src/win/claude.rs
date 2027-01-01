@@ -36,6 +36,8 @@ const SETTLE: Duration = Duration::from_millis(30);
 const STALE_TMP_SECS: u64 = 60;
 /// Claude Code's own config file is a few hundred kilobytes; what is far larger is not read for two figures.
 const MAX_CONFIG: u64 = 16 * 1024 * 1024;
+/// The island's own note, in the folder of the session files, that a hook inside WSL is at work for this island.
+const WSL_SEEN: &str = "wsl-seen";
 
 /// The user's answer to a permission request, for the hook that waits for it. False when it could not be written.
 pub fn answer(ask: &str, answer: Answer) -> bool {
@@ -138,8 +140,8 @@ pub enum Link {
 static LINKS: Mutex<([Option<Link>; 2], [bool; 2])> = Mutex::new(([None, None], [false, false]));
 
 /// Whether the hook is in place. What this run of the island did counts first. Else what can be seen without
-/// starting anything: on Windows, that Claude Code's settings name this program; for WSL, that a hook there has left
-/// the plan's figures, which only a hook in WSL writes.
+/// starting anything: on Windows, that Claude Code's settings name this program; for WSL, the island's own note that
+/// a hook there has been at work.
 pub fn link(place: Place) -> Link {
     let links = LINKS.lock().unwrap_or_else(|e| e.into_inner());
     match &links.0[place as usize] {
@@ -149,10 +151,16 @@ pub fn link(place: Place) -> Link {
     }
 }
 
-/// Looks at the folders again for [`link`].
-fn look_at_links(dir: &Path) {
+/// Looks again for [`link`]: at Claude Code's settings on Windows, and at the sessions for one that runs in WSL.
+fn look_at_links(dir: &Path, sessions: &[Session]) {
     let windows = super::claude_hook::registered();
-    let wsl = std::fs::read_dir(dir.join("usage")).into_iter().flatten().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("wsl-"));
+    // WSL cannot be looked into without starting it. So the island notes, in a file that outlasts it, that it has seen
+    // a session from there: only a hook inside WSL writes one.
+    let note = dir.join(WSL_SEEN);
+    let mut wsl = note.exists();
+    if !wsl && sessions.iter().any(|s| s.source.starts_with("wsl:")) {
+        wsl = std::fs::write(&note, "").is_ok();
+    }
     LINKS.lock().unwrap_or_else(|e| e.into_inner()).1 = [windows, wsl];
 }
 
@@ -167,6 +175,12 @@ pub fn connect(place: Place, done: impl FnOnce() + Send + 'static) {
             Place::Wsl => super::claude_hook::register_wsl(),
         };
         log(&format!("claude: connecting {}: {}", if place == Place::Wsl { "WSL" } else { "Windows" }, result.as_deref().unwrap_or_else(|e| e)));
+        if place == Place::Wsl && result.is_ok() {
+            // installed from here: as good as seen at work
+            if let Some(dir) = dir() {
+                let _ = std::fs::write(dir.join(WSL_SEEN), "");
+            }
+        }
         set(result.map_or_else(Link::Failed, |_| Link::On));
         done();
     };
@@ -264,7 +278,7 @@ pub fn spawn(tx: Tx) {
             if answers {
                 acknowledge(&sessions, unix_now());
             }
-            look_at_links(&dir);
+            look_at_links(&dir, &sessions);
             // the views draw the figures with the sessions, so new figures go out as the sessions do
             let figures = switches().sessions && read_usage(&dir, &mut config);
             if shown.as_ref() != Some(&sessions) || figures {
