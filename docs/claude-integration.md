@@ -18,37 +18,56 @@ where the new code has to be hooked in.
 | --- | --- |
 | Session model, state file format, ordering, ageing (`island-core`) | done |
 | Folder watcher: the island reads the state files and logs what changes | done |
-| Peek when a session starts to wait or finishes | done |
-| The closed island keeps showing a waiting session | done |
-| The Claude tab: a card for each session; a click goes to the session's editor window | done |
+| A card of its own when a session starts to wait or finishes | done |
+| The closed island shows a waiting session, and a session at work | done |
+| The Claude tab: a card for each session; a click goes to the session's window | done |
 | Hook for Claude Code in WSL, with its installer | done |
 | Hook for Claude Code on Windows: the island's own program, with its installer | done, see "Claude Code on Windows" |
 | Two switches in the island's Settings tab | done |
 | More about each session in its file: title, program, model, mode, the tool at work, the time, the context | done: both hooks write it, the tab shows it |
-| Allow and Deny in the island | done in the tab's cards; not yet in the peek |
+| Allow and Deny in the island | done: in the tab's cards and on the card that peeks |
 
 ## What you see
 
-**A peek** when a session starts to wait for you or finishes: the island opens its notification card for a few seconds,
-with "*project* needs permission", "*project* has a question" or "*project* is done" and one line of detail (the
-command, the question, the start of the answer). A click on the card goes to the session's editor window, as a click in
-the list does.
+**A card** when a session starts to wait for you or finishes. The island peeks for a few seconds, as it does for a
+notification, and shows a card of the fork's own:
+
+- **Its head**: Claude's mark in Claude's own colour, in a ring that says what the news is (amber and breathing: the
+  session waits; green: it has finished). Beside it a title, "Claude wants to run a command", "Claude wants to change a
+  file", "Claude wants to use *tool*", "Claude has a question" or "Claude has finished", and below the title the
+  session's name, its project, "WSL" where it runs there, and for a finished one how long the answer took. At the right
+  the icon of the program the session runs in.
+- **A permission request**: what is asked, as it was written, and Allow and Deny under the rule of the tab's cards (see
+  "Allow and Deny" below). Where the island may not answer, as for a session in a terminal, the card has the command
+  and "Answer it in the session's own window".
+- **A question**: the question in up to two lines, and the choices it offers.
+- **A finished session**: the start of its answer in up to two lines.
+
+A click on the card goes to the session's window, as a click in the list does. A pointer that rests on the card opens
+the island, as it does on any peek, and the island then shows the Claude tab. The card is as tall as what it says.
 
 These peeks follow the island's rules for notifications. Windows' Do Not Disturb, an app in full screen, a running focus
 session and "Popups off" in the Notifications tab hold the peek back, and an island that is open at that moment does not
 peek either. What was already waiting when the island started is not announced again.
 
-**A line in the closed island** for as long as a session waits for you: "*project* needs permission" or "*project* has
-a question", with "+2" behind it when two more wait. It names the session that has waited longest, and it stays until
-that session is answered. Meanwhile it takes the place of what the closed island shows otherwise (the clock, the song,
-a countdown); the peek, the volume display and the open island still come over it.
+**A line in the closed island** for as long as a session waits for you: Claude's mark in a small amber ring that
+breathes, then "*name* needs permission" or "*name* has a question", with "+2" behind it when two more wait. It names
+the session that has waited longest, and it stays until that session is answered. Meanwhile it takes the place of what
+the closed island shows otherwise (the clock, the song, a countdown); the peek, the volume display and the open island
+still come over it.
 
 The line is what the peek cannot be: it does not go away after a few seconds. So it also comes up where the island is
 hidden, over a maximized window and with "Always hide" on, and the island hides again once nothing waits. It stays away
-over an app in full screen, as the island does. Do Not Disturb holds back the peek, not this line, which makes no sound
-and does not move.
+over an app in full screen, as the island does. Do Not Disturb holds back the peek, not this line, which makes no sound.
 
-**The Claude tab**, the last in the tab bar before the gear. Its icon is Claude's mark, amber while a session waits.
+**A session at work** shows in the closed island too, where nothing waits: the mark in a ring whose arc goes round, the
+session's name and for how long it has been at its prompt; "3 working" where that many are at work. Unlike the line of
+a waiting session it gives way to everything: to a song, a countdown and an appointment, which upstream shows there,
+and to "Idle: Always" in the island's settings, which keeps the closed island as it is. It brings up nothing that is
+hidden.
+
+**The Claude tab**, the last in the tab bar before the gear. Its icon is Claude's mark, in the plain colours of the
+other tabs' icons.
 The tab has one line that sums the sessions up ("1 waiting", "2 working", "5 open") and a card for each of them, in the
 order under "Order of the list" below:
 
@@ -61,8 +80,8 @@ order under "Order of the list" below:
   the command or the question it waits with, in amber; the start of its answer.
 - **At the right**: for how long it has been at the prompt, counting, or how long ago it finished; below that the model
   and how full its context is.
-- **A click on a card** brings the session's editor window to the front and closes the island. The window is found by
-  its title, see "The editor window" below. Where there is none, nothing happens.
+- **A click on a card** brings the session's window to the front and closes the island, see "The session's window"
+  below. Where there is none, nothing happens.
 - **The X** of a finished or idle card takes the session off the list: it deletes the session's state file. That is
   for the session that died without saying so and would stay until it expires. A session that is alive comes back
   with its next change.
@@ -73,7 +92,8 @@ order under "Order of the list" below:
 under "The state files"), the card shows what is asked as it was written, and two buttons. Your answer goes to Claude
 Code at once, and the session's own window takes its prompt away. A command that does not fit the card, which holds
 three lines of sixty characters, cannot be allowed from it: the card then has only "Deny" and says to open the
-session's window, where all of it can be read. Nothing is allowed unread.
+session's window, where all of it can be read. Nothing is allowed unread. The same holds for a request that names
+nothing, as that of a tool the hook has no words for. The card that peeks has the same buttons under the same rule.
 
 While a session waits, the island opens on this tab. A session's peek is not listed among the notifications; its card
 says the same, for as long as it is true.
@@ -81,6 +101,12 @@ says the same, for as long as it is true.
 The tab is not one of upstream's own (`Settings::ALL_MAIN_TABS`): the app adds it to the island's tabs itself, while
 the fork's "Claude" switch is on. So upstream's list of tabs, its settings file and its tests stay as they are, and a
 build without the fork never finds a tab it does not know in its settings.
+
+**What has been looked at, and what has not.** Every kind of card above, the two lines of the closed island and the
+tab's icon were looked at in a test copy of the island, with made-up session files; an Allow clicked on the card that
+peeks wrote its answer file. Not yet seen: the card of a real request answered from the island. And with no way to
+try them short of moving the pointer or another program's window: the island opening on the Claude tab from a card the
+pointer rests on, and a terminal's or the desktop app's window coming to the front after a click.
 
 ## The switches
 
@@ -122,7 +148,10 @@ language:
 "{n} waiting"   "{n} working"   "{n} open"   "Thinking"   "Searching"   "Browsing the web"   "Nothing asked yet"
 "Running {name}"   "Editing {name}"   "Reading {name}"   "Using {name}"
 "Wants to run a command"   "Wants to use {name}"   "Allow"   "Deny"   "Allowed"   "Denied"
-"Open it to read all of the command"
+"Open it to read all of the command"   "Open it to see what it asks"
+"Claude wants to run a command"   "Claude wants to change a file"   "Claude wants to use {name}"
+"Claude needs your permission"   "Claude has a question"   "Claude has finished"
+"Answer it in the session's own window"
 "No Claude Code session is open"   "Sessions show up here once Claude Code's hook is installed"
 ```
 
@@ -141,10 +170,11 @@ the start:
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor, the switches and how their file reads. Unit-tested. |
 | `crates/island-core/src/claude/hook.rs` | The hook's rules for Windows: what each of Claude Code's events makes of a session's file, and the answer to a permission request. Unit-tested. |
 | `crates/island-core/src/claude/setup.rs` | Puts the hook into the text of Claude Code's settings on Windows and takes it out, keeping the order of everything else. Unit-tested. |
-| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its editor window to the front. The switches as they are now, with their file. And the folder for answers, with the island's acknowledgement of each request. |
+| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. What a click does: delete a session's file, bring its window to the front. The switches as they are now, with their file. And the folder for answers, with the island's acknowledgement of each request. |
 | `crates/rustyisland/src/win/claude_hook.rs` | The island's program as Claude Code's hook on Windows: reads the event, applies the rules to the session's file, waits for an answer where the island may give one. And `claude-install`, which writes the settings. |
-| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the peek and the closed island's line, a click on a session, and the two switches in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
+| `crates/rustyisland/src/app/claude.rs` | The view's share: what the island is told of the sessions, the news it raises, the closed island, a click on a session, and the two switches in the Settings tab. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
 | `crates/rustyisland/src/app/claude/tab.rs` | The Claude tab: its icon in the tab bar, the line on top, the cards, and Allow and Deny on a card. |
+| `crates/rustyisland/src/app/claude/toast.rs` | The card for a session's news where the island peeks, and the size it gives the peek. |
 | `crates/rustyisland/src/app/claude/ring.rs` | The ring around a session's icon, the programs' icons as Windows has them, and Claude's mark from a file on the PC. |
 | `claude-hooks/state.sh` | The hook that Claude Code runs in WSL: it writes the state files. |
 | `claude-hooks/install.sh` | Puts the hook into Claude Code's settings, and takes it out again. |
@@ -172,13 +202,16 @@ are the only places where moving to a new upstream release can conflict.
 | `crates/rustyisland/src/app.rs` | one arm in `drain` | hands the watcher's news to the view (the `match` over `Event` has no catch-all arm, so the new variant needs one) |
 | `crates/rustyisland/src/app.rs` | one `mod claude;` line | makes `app/claude.rs` part of the crate |
 | `crates/rustyisland/src/app.rs` | an early return at the top of `open_notif` | a click on a session's notification must not go to upstream's "start the app that sent it" |
-| `crates/rustyisland/src/app.rs` | an early `return true` at the top of `mini_active` | a waiting session keeps the closed island in its wider shape, and on screen where it is hidden |
-| `crates/rustyisland/src/app.rs` | one `else if` arm in `render`, before the arm that draws the closed island's contents | draws the waiting session there in the place of upstream's contents |
+| `crates/rustyisland/src/app.rs` | an early `return true` at the top of `mini_active` | a waiting session keeps the closed island in its wider shape, and on screen where it is hidden; a session at work widens it while upstream has nothing to show there |
+| `crates/rustyisland/src/app.rs` | one `else if` arm in `render`, before the arm that draws the closed island's contents | draws the session there in the place of upstream's contents |
+| `crates/rustyisland/src/app.rs` | one call at the end of `live` | gives the peek the size of the fork's card while the news is a session's: every user of the island's shape takes it from there |
+| `crates/rustyisland/src/app.rs` | one `else if` arm in `render`, before the arm that draws a notification's peek | draws the fork's card there |
+| `crates/rustyisland/src/app.rs` | one call in `poll`, after the island's state has ticked | opened from a session's card, the island shows the fork's tab and not Notifications, where upstream lands from a peek |
 | `crates/rustyisland/src/app.rs` | one `claude::with_tab` call where a view is made, and one in `apply_settings` | puts the fork's tab among the island's, last before the gear |
 | `crates/rustyisland/src/app.rs` | one arm in the `match` of `tab_bar`, and one line after its loop | the `match` has no catch-all arm; the line adds the tab's icon |
 | `crates/rustyisland/src/app.rs` | one arm in `body` | draws the tab's page |
 | `crates/rustyisland/src/app.rs` | one arm in the `match` of the Settings tab's row of tabs | the `match` has no catch-all arm; the tab's switch is the fork's own, at the end of that row |
-| `crates/rustyisland/src/app.rs` | one call in `render`, after upstream asks for its next frame | keeps the tab drawn anew while a ring turns or a time counts |
+| `crates/rustyisland/src/app.rs` | one call in `render`, after upstream asks for its next frame | keeps the island drawn anew while a ring of the fork's turns or a time counts |
 | `crates/rustyisland/src/app.rs` | a `continue` at the top of the loop in `notifications_body` | a session's notification is not listed among the notifications; its card says the same |
 | `crates/rustyisland/src/app.rs` | an early return at the top of `rows_in_tab` | the height of the open island counts the tab's cards, and not a session's notification |
 | `crates/rustyisland/src/app.rs` | one line in `settings_body`, after the loop that fills the row of tabs | puts the two switches at the end of that row |
@@ -507,10 +540,11 @@ folder.
 
 Nothing of Anthropic's is in this repository. What the island shows of Claude, it takes from your PC when it runs:
 
-- **The tab's icon** is Claude's mark from a file: `claude-icon.svg` in the island's data folder, if you put one
-  there; else the mark that comes with Claude Code's extension for Visual Studio Code
-  (`%USERPROFILE%\.vscode\extensions\anthropic.claude-code-*\resources\claude-logo.svg`). It is drawn in one colour,
-  like every icon of the tab bar. Where neither file is there, a plain star from the island's own icon set stands in.
+- **Claude's mark** comes from a file: `claude-icon.svg` in the island's data folder, if you put one there; else the
+  mark that comes with Claude Code's extension for Visual Studio Code
+  (`%USERPROFILE%\.vscode\extensions\anthropic.claude-code-*\resources\claude-logo.svg`). It is drawn in one colour:
+  in the tab bar in the plain colours of the other tabs' icons, and on the card that peeks and in the closed island in
+  Claude's own warm colour. Where neither file is there, a plain star from the island's own icon set stands in.
 - **The icon inside a ring** is the program's own, as Windows shows it in the Start menu: Visual Studio Code, Windows
   Terminal, the Claude app. A program that is not installed, and a session whose program the hook could not tell, get
   a plain glyph.
@@ -523,10 +557,19 @@ has finished.
 The sessions that wait for you come first, the one that has waited longest on top. Then the finished ones, the working
 ones and the idle ones, each group with the latest on top. Sessions that have faded come last.
 
-## The editor window
+## The session's window
 
-A click on a session looks for the window to bring to the front among the windows on the desktop, by title, from the
-one used last to the one used longest ago:
+A click on a session brings the window it runs in to the front. Which one that is goes by the program the hook named
+in `host`:
+
+- **The Claude desktop app**: the app itself, the way upstream brings an app forward whose notification was clicked.
+  Nothing says which of its sessions to show.
+- **A terminal**: the window of Windows Terminal that was used last. Nothing says which of its tabs the session has,
+  and no terminal is started where none is open. A terminal inside Visual Studio Code is found as the editor is.
+- **Visual Studio Code**, and a session whose program is not known: the editor's window, found by its title.
+
+The editor's window is looked for among the windows on the desktop, by title, from the one used last to the one used
+longest ago:
 
 - A session from WSL (`source` is `wsl:Ubuntu`) belongs to the window whose title has "*project* [WSL: Ubuntu]" as a
   part between its " - ". That is how Visual Studio Code, and the editors built on it, name a folder opened in WSL:
@@ -534,8 +577,8 @@ one used last to the one used longest ago:
 - Any other session belongs to a window of Visual Studio Code whose title has the project as such a part:
   "main.rs - api-server - Visual Studio Code".
 
-Upper and lower case do not matter. No window is found for a session in a plain terminal, for a workspace of several
-folders (its window is named after the workspace), and where `window.title` has been set to something else.
+Upper and lower case do not matter. No editor's window is found for a workspace of several folders (its window is named
+after the workspace), and where `window.title` has been set to something else.
 
 ## Ageing
 
