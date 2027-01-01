@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod hook;
+pub mod setup;
 
 /// The version of the file format this build reads. A file that names another one is skipped, not guessed at.
 pub const PROTOCOL: u32 = 1;
