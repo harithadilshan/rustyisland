@@ -21,7 +21,8 @@ where the new code has to be hooked in.
 | Peek when a session starts to wait or finishes | done |
 | The closed island keeps showing a waiting session | done |
 | Session list in the Notifications tab; a click goes to the session's editor window | done |
-| Hooks for Claude Code in WSL and on Windows, with their installer | not yet |
+| Hook for Claude Code in WSL, with its installer | done |
+| Hook for Claude Code on Windows | not built, see "Claude Code on Windows" |
 | Switches in Settings | not yet |
 
 ## What you see
@@ -71,6 +72,10 @@ in Settings, the list is hidden too.
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told, which window title is a session's editor. Unit-tested. |
 | `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. And what a click does: delete a session's file, bring its editor window to the front. |
 | `crates/rustyisland/src/app/claude.rs` | The view's share: what the island shows of the sessions. A child module of `app`, so it reaches the view's private parts and `app.rs` only gets the lines that call into it. |
+| `claude-hooks/state.sh` | The hook that Claude Code runs in WSL: it writes the state files. |
+| `claude-hooks/install.sh` | Puts the hook into Claude Code's settings, and takes it out again. |
+| `claude-hooks/test.sh` | Checks the two in a temporary folder. |
+| `claude-hooks/.gitattributes` | Keeps the three scripts with Unix line ends in a checkout on Windows, where WSL runs them from. |
 | `docs/claude-integration.md` | This file. |
 
 ## Upstream files the fork touches
@@ -128,8 +133,8 @@ the folder are ignored.
 | `state` | yes | `working`, `waiting_permission`, `waiting_question`, `done` or `idle`. |
 | `project` | no | The project folder's name, which is what the island calls the session. Left out, the last folder of `cwd` is used. |
 | `cwd` | no | The session's working directory, as the session sees it. |
-| `detail` | no | One line about the state: the command that waits for permission, the question, the start of the answer. |
-| `source` | no | Where the session runs: `wsl:<distro>` or `windows`. |
+| `detail` | no | One line about the state: the prompt it works on, the command that waits for permission, the question, the start of the answer. |
+| `source` | no | Where the session runs: `wsl:<distro>`, `linux` or `windows`. |
 
 Fields the island does not know are ignored, so a hook may add some without a new version. Text is cut to one line
 (`detail` to 240 characters).
@@ -148,6 +153,100 @@ own clock whoever writes the file; a WSL clock that has drifted cannot make a se
 | `idle` | Open, with nothing asked of it yet. |
 
 When a session ends, its hook deletes the file.
+
+## The hook
+
+`claude-hooks/state.sh` writes these files for Claude Code in WSL (and on Linux). Claude Code runs it at the events in
+the table below and hands it the event as JSON; the hook works out the session's state and writes the file. It prints
+nothing and always exits 0, so it cannot block or fail a session, and where the island's folder does not exist it writes
+nothing.
+
+**Installing.** Inside WSL, from a checkout of this fork:
+
+```sh
+claude-hooks/install.sh            # install, or update an earlier install
+claude-hooks/install.sh --remove   # take it out again
+```
+
+The installer copies the hook to `~/.claude/hooks/rustyisland-state.sh` and adds one entry for each of twelve events to
+`~/.claude/settings.json` (or to the one in `$CLAUDE_CONFIG_DIR`). Other hooks and settings stay as they are and keep
+their order; only the layout of the file changes, because `jq` writes it anew. The file as it was is kept beside it as
+`settings.json.before-rustyisland`. Installing a second time changes nothing. `--remove` takes out the entries that run
+this hook and no others, and deletes the hook and what it keeps in memory.
+
+The island's folder is found by asking Windows for `%APPDATA%`. For a portable rustyfiles, name it, as a Windows path or
+a WSL path:
+
+```sh
+claude-hooks/install.sh --dir 'D:\rustyfiles\data\rustyisland\claude'
+```
+
+Both need `jq`, and the hook uses `flock`, which a WSL distro has. Claude Code takes its hooks when a session starts:
+a session that is open may be without the hook, or still have it, until it is started again.
+
+`claude-hooks/test.sh` checks the hook and the installer: made-up events and settings files of several kinds, all in a
+temporary folder.
+
+**Which event sets which state.**
+
+| Event | State | Detail |
+| --- | --- | --- |
+| `SessionStart`, except the one after compacting | `idle` | |
+| `UserPromptSubmit` | `working` | the first line of the prompt |
+| `PermissionRequest`, for every tool but `AskUserQuestion` | `waiting_permission` | the tool and its command, file or address |
+| `PreToolUse` of `AskUserQuestion` | `waiting_question` | the question |
+| the Bash command that waited starts (see below) | `working` | the prompt again |
+| `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` of the call that waited, `PostToolBatch` of its batch | `working` | the prompt again |
+| `Stop` | `done` | the first line of the answer |
+| `StopFailure` | `done` | the error |
+| `Interrupt` | `idle` | |
+| `SessionEnd` | the file is deleted | |
+
+"The first line" is the first line that has text and is not a markdown heading, without its markup. A tool call that
+finishes while another one waits (a second call of the same batch, a subagent's) changes nothing.
+
+**When you allow a call.** Claude Code has no event for the moment you answer a permission prompt. If you refuse, an
+event follows at once: `PostToolBatch` when Claude goes on, `Interrupt` when it stops. If you allow, the next event is
+the end of the tool call, and a command can run for minutes while the island still says that it waits for you.
+
+For Bash the hook closes that gap itself. At `SessionStart` it adds one line to the session's env file
+(`CLAUDE_ENV_FILE`), whose lines Claude Code puts in front of every Bash command of the session. The line calls the hook
+with what the shell was started with, and when that is the command that waits, the session is `working` again. Other
+tools stay `waiting_permission` until they have finished. For most that is at once; a slow MCP tool is the exception.
+
+The hook recognises the command by the way Claude Code 2.1 starts one, `... eval '<command>' < /dev/null && pwd -P >|
+<file>`, which is not documented. Should a later version start commands differently, nothing breaks: a session then
+waits until its command has finished, as it does for other tools. To check after an update of Claude Code, let a session
+run `sleep 20`, allow it, and see the island's line go away at once and not 20 seconds later.
+
+**What it costs.** Claude Code measured 7 ms for the hook at a tool call that changes nothing, which is what most calls
+are (WSL 2, where starting a process is slow). The line in the env file adds 1.5 ms to a Bash command. When the state
+changes, the hook returns after about 11 ms and writes to the Windows drive after that.
+
+**What it keeps.** One small file in memory for each session, in `$XDG_RUNTIME_DIR/rustyisland-claude` (or `/dev/shm`):
+the last state, so that the many events that change nothing end early, and the call that waits. It goes when the session
+ends.
+
+**Limits.**
+
+- One waiting call is remembered for each session. When two prompts are open at once (two subagents), the island names
+  the later one and stops saying "waits" when that one is answered.
+- A session that is killed says nothing. Its file stays until it expires (see "Ageing") or you take it off the list.
+- A session without a window (`claude -p` in a script) is a session too: it is listed while it runs, and its "done"
+  goes when its process ends.
+
+**Checked with** Claude Code 2.1.358 in WSL 2, in sessions without a terminal that a program drove over the
+`stream-json` protocol and whose permission requests it answered: allowed, refused, asked a question, interrupted.
+Not checked: the permission prompt of the terminal, and a session inside Visual Studio Code. `StopFailure`,
+`PermissionDenied` and `PostToolUseFailure` are in the table by Claude Code's documentation; they did not come up.
+
+## Claude Code on Windows
+
+Not built. The hook runs at every tool call, so it has to start fast, and on Windows a script does not: starting
+PowerShell takes 0.7 seconds on the PC this was written on, Git Bash's `sh` 0.15 seconds and each program it calls
+another 0.06, and neither `jq` nor `flock` is there. What fits is a small program of its own, built from this workspace,
+that follows the rules of `state.sh` and writes `"source": "windows"`, with an installer for
+`%USERPROFILE%\.claude\settings.json`. Until it exists, sessions of Claude Code on Windows are not shown.
 
 ## Order of the list
 
