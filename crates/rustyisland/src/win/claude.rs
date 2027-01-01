@@ -60,6 +60,47 @@ pub fn set_switches(switches: Switches) {
     if let Some(path) = switches_path() {
         let _ = std::fs::write(path, switches.to_toml());
     }
+    keep_answers(taking_answers());
+}
+
+/// Where a hook that waits and the island exchange the answer to a permission request: `answers` in the folder of the
+/// session files. It is there exactly while the island takes answers, and a hook offers a request only where it finds
+/// the folder: so no hook waits for an island that was told not to answer.
+fn answers_dir() -> Option<PathBuf> {
+    Some(dir()?.join("answers"))
+}
+
+fn taking_answers() -> bool {
+    let switches = switches();
+    switches.sessions && switches.answers
+}
+
+/// Makes the folder for the answers, or takes it away with what is left in it.
+fn keep_answers(on: bool) {
+    let Some(answers) = answers_dir() else { return };
+    if on {
+        let _ = std::fs::create_dir_all(&answers);
+    } else if answers.is_dir() {
+        let _ = std::fs::remove_dir_all(&answers);
+    }
+}
+
+/// Tells the hook of every request on show that the island has it: a hook waits for the island's answer only then, and
+/// gives up after two seconds without this. Also clears away what the requests of another day left behind.
+fn acknowledge(sessions: &[Session], now: u64) {
+    let Some(answers) = answers_dir() else { return };
+    for ask in sessions.iter().filter_map(|s| s.ask.as_ref()) {
+        let seen = answers.join(format!("{}.seen", ask.id));
+        if !seen.exists() {
+            let _ = std::fs::write(&seen, "");
+        }
+    }
+    for entry in std::fs::read_dir(&answers).into_iter().flatten().flatten() {
+        let written = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        if written.is_some_and(|at| now.saturating_sub(at.as_secs()) >= claude::EXPIRE_SECS) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn spawn(tx: Tx) {
@@ -87,6 +128,11 @@ pub fn spawn(tx: Tx) {
                 }
             }
             let sessions = scan(&dir, unix_now(), signed_in, &mut skipped);
+            let answers = taking_answers();
+            keep_answers(answers);
+            if answers {
+                acknowledge(&sessions, unix_now());
+            }
             if shown.as_ref() != Some(&sessions) {
                 // what was already there when the island started is not news
                 let alerts = shown.as_deref().map(|before| claude::alerts(before, &sessions)).unwrap_or_default();

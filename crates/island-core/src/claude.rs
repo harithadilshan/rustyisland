@@ -433,16 +433,18 @@ pub struct Switches {
     pub sessions: bool,
     /// A session that starts to wait or finishes opens a peek.
     pub popups: bool,
+    /// A permission request can be allowed or denied in the island itself, where the session's hook waits for that.
+    pub answers: bool,
 }
 
 impl Default for Switches {
     fn default() -> Self {
-        Switches { sessions: true, popups: true }
+        Switches { sessions: true, popups: true, answers: true }
     }
 }
 
 impl Switches {
-    /// From the file's text. Both are on unless the file says otherwise: a switch it leaves out, and every switch of a
+    /// From the file's text. All are on unless the file says otherwise: a switch it leaves out, and every switch of a
     /// file that cannot be read.
     pub fn parse(text: &str) -> Switches {
         toml::from_str(text).unwrap_or_default()
@@ -884,21 +886,22 @@ mod tests {
 
     #[test]
     fn the_switches_are_on_until_their_file_says_otherwise() {
-        let on = Switches { sessions: true, popups: true };
+        let on = Switches { sessions: true, popups: true, answers: true };
         assert_eq!(Switches::default(), on);
         assert_eq!(Switches::parse(""), on);
-        assert_eq!(Switches::parse("popups = false"), Switches { sessions: true, popups: false });
-        assert_eq!(Switches::parse("sessions = false\r\npopups = true\r\n"), Switches { sessions: false, popups: true });
+        assert_eq!(Switches::parse("popups = false"), Switches { popups: false, ..on });
+        assert_eq!(Switches::parse("answers = false"), Switches { answers: false, ..on });
+        assert_eq!(Switches::parse("sessions = false\r\npopups = true\r\n"), Switches { sessions: false, ..on });
         // a key of a later build, a file that is not TOML, a switch that is not one
-        assert_eq!(Switches::parse("sessions = false\nsound = true"), Switches { sessions: false, popups: true });
+        assert_eq!(Switches::parse("sessions = false\nsound = true"), Switches { sessions: false, ..on });
         assert_eq!(Switches::parse("sessions = [["), on);
         assert_eq!(Switches::parse("sessions = \"no\""), on);
     }
 
     #[test]
     fn the_switches_come_back_as_they_were_written() {
-        for (sessions, popups) in [(true, true), (true, false), (false, true), (false, false)] {
-            let switches = Switches { sessions, popups };
+        for bits in 0..8u8 {
+            let switches = Switches { sessions: bits & 1 != 0, popups: bits & 2 != 0, answers: bits & 4 != 0 };
             assert_eq!(Switches::parse(&switches.to_toml()), switches);
         }
     }
