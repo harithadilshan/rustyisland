@@ -308,6 +308,9 @@ else
     fi
     session_file=/dev/null
     [ -n "$about" ] && [ -f "$about" ] && [ -r "$about" ] && session_file=$about
+    # Claude Code also submits prompts of its own, the result of a background task for one, and those start with a tag
+    # like <task-notification>. Such a turn is a turn like any other, but it is not what the user asked for: the session
+    # goes on being described by the last prompt that was.
     # Seven lines: the tool call in words, the detail of the new state, a waiting command's letters and digits, whether
     # a finished batch held the call that waits, the model, the context, the file. The session's file is read as text:
     # one that is half written must not cost the write.
@@ -332,7 +335,7 @@ else
             | sub("^[>*` -]+"; "") | gsub("\\*\\*|`"; "");
         def tool: what as $what | (.tool_name // "") + (if $what != "" then ": " + $what else "" end);
         (tool | line) as $tool
-        | (if .hook_event_name == "UserPromptSubmit" then (.prompt // "" | tostring | first)
+        | (if .hook_event_name == "UserPromptSubmit" and (.prompt // "" | tostring | test("\\A\\s*<[a-z0-9-]+>") | not) then (.prompt // "" | tostring | first)
            elif $state == "working" then $prompt
            elif $state == "waiting_permission" then $tool
            elif $state == "waiting_question" then (.tool_input.questions[0].question // "" | tostring)

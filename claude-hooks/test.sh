@@ -306,6 +306,33 @@ expect "at the end, how long it took" '.elapsed | (. >= 1 and . < 30 and . == fl
 ev "{$(base),\"hook_event_name\":\"Interrupt\",\"source\":\"user\"}"
 expect "after Interrupt: no elapsed" '.state + " " + (has("elapsed") | tostring)' 'idle false'
 
+echo "== the hook: prompts that Claude Code puts in itself"
+notice='<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>'
+ev "{$(base),\"hook_event_name\":\"SessionEnd\",\"reason\":\"other\"}"
+ev "$(start startup)"
+ev "$(prompt "$notice")"
+expect "as the first prompt of a session: no detail" '.state + " [" + .detail + "]"' 'working []'
+ev "$(prompt 'run the build')"
+sleep 2.2
+ev "$(stop)"
+ev "$(prompt "$notice")"
+expect "after a real prompt: that one stays" '.state + ": " + .detail' 'working: run the build'
+expect "and the turn's clock starts anew" '.elapsed | (. == 0 or . == 1) | tostring' true
+expect "with no tool" '(has("tool") or has("target")) | tostring' false
+ev "$(asks Bash '{"command":"ls"}')"
+ev "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"tool_response\":{}}"
+expect "later writes repeat the real prompt" '.state + ": " + .detail' 'working: run the build'
+ev "$(prompt '  \n <system-reminder>\nnote\n</system-reminder>')"
+expect "after white space too" .detail 'run the build'
+ev "$(prompt '<local-command-stdout>done</local-command-stdout>')"
+expect "and for another tag" .detail 'run the build'
+for own in 'Fix <b>this</b>' '<3 it' '<Task> do it'; do
+    ev "$(prompt "$own")"
+    expect "the user's own: $own" .detail "$own"
+done
+ev "$(prompt 'look at this\n<task-notification>')"
+expect "a tag on a later line is the user's too" .detail 'look at this'
+
 echo "== the hook: how full the context is"
 transcript=$work/transcript.jsonl
 stop_of() { printf '{"session_id":"%s","transcript_path":"%s","cwd":"/home/u/code/demo-app","hook_event_name":"Stop","context_window":{"context_window_size":200000},"last_assistant_message":"Counted."}' "$sid" "$1"; }
