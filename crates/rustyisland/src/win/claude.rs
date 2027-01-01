@@ -15,7 +15,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+    BringWindowToTop, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING};
@@ -253,6 +253,45 @@ pub fn focus_editor(project: &str, source: &str) -> bool {
         let _ = EnumWindows(Some(each), LPARAM(&mut find as *mut _ as isize));
     }
     let Some(hwnd) = find.found else { return false };
+    unsafe { focus(hwnd) };
+    true
+}
+
+/// The Claude desktop app, as Windows knows it.
+pub const DESKTOP_APP: &str = "Claude_pzs8sxrjxfjjc!Claude";
+
+/// Brings the Claude desktop app to the front, for a session that runs in it, as upstream does for an app that has
+/// notified. On a thread of its own: the app may have to be woken from the tray. True: it has been asked to come.
+pub fn focus_desktop_app() -> bool {
+    std::thread::Builder::new()
+        .name("ri-claude-app".into())
+        .spawn(|| {
+            super::init_com();
+            super::appicon::activate_notif_app(DESKTOP_APP, "Claude");
+        })
+        .is_ok()
+}
+
+/// Brings a terminal's window to the front, for a session that runs in one: Windows Terminal's, the one used last.
+/// Nothing says which of its tabs the session has. False where no such window is open.
+pub fn focus_terminal() -> bool {
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(lp.0 as *mut Option<HWND>) };
+        let own = unsafe { IsWindowVisible(hwnd).as_bool() && !GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null()) };
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+        if own && String::from_utf16_lossy(&class[..len]) == "CASCADIA_HOSTING_WINDOW_CLASS" {
+            *found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut found: Option<HWND> = None;
+    // Windows lists them from the front to the back
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    let Some(hwnd) = found else { return false };
     unsafe { focus(hwnd) };
     true
 }

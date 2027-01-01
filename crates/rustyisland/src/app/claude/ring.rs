@@ -93,7 +93,7 @@ pub(in crate::app) fn load_host_icons() {
         [
             icon(&["Microsoft.VisualStudioCode", "Code.exe"]),
             icon(&["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "WindowsTerminal.exe"]),
-            icon(&["Claude_pzs8sxrjxfjjc!Claude", "claude.exe"]),
+            icon(&[crate::win::claude::DESKTOP_APP, "claude.exe"]),
         ]
     });
 }
