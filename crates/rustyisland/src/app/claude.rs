@@ -6,13 +6,13 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use island_core::claude::{Host, Session, State, Switches};
 use island_core::i18n::Arg;
 use island_core::motion::Spring;
 use island_core::notifications::Notif;
+use island_core::settings::IdleMode;
 use island_core::state::{Mode, Tab};
 
 use super::IslandView;
@@ -169,7 +169,7 @@ impl IslandView {
 
     /// "demo-app needs permission": a session and its state in a few words.
     fn claude_title(&self, s: &Session) -> String {
-        let name = [Arg::Named("name", if s.project.is_empty() { "Claude" } else { &s.project })];
+        let name = [Arg::Named("name", if s.name().is_empty() { "Claude" } else { s.name() })];
         match s.state {
             State::WaitingPermission => self.trf("{name} needs permission", &name),
             State::WaitingQuestion => self.trf("{name} has a question", &name),
@@ -239,55 +239,79 @@ impl IslandView {
         !self.island.hidden_by_fullscreen() && one_waits()
     }
 
-    /// The closed island while a session waits: what it wants, and how many more wait. None when there is nothing to
-    /// show, so that `render` goes on to what upstream puts there.
-    pub(super) fn claude_mini(&self, mini_v: f32, now: f64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if mini_v <= 0.5 || !self.claude_waiting_shown() {
+    /// What of the sessions the closed island shows now: the one that has waited longest, with how many more wait. Or,
+    /// where none waits and the closed island has nothing else to say, the one that works, with how many more work. A
+    /// session that waits comes up over a maximized window and with "Always hide" too, which is the point of it, but
+    /// not over a program in full screen, where the user's switch keeps the island away. One that only works brings up
+    /// nothing that is hidden, and gives way to a song, a countdown and an appointment, and to an idle notch the user
+    /// wants at all times.
+    fn claude_mini_what(&self, now: f64) -> Option<(Session, usize)> {
+        if self.island.hidden_by_fullscreen() || !win::claude::switches().sessions {
             return None;
         }
-        // the one that has waited longest is first in the list
-        let (first, others) = {
-            let list = current();
-            let mut waiting = list.iter().filter(|s| s.state.waiting());
-            (waiting.next()?.clone(), waiting.count())
-        };
+        let list = current();
+        let mut waiting = list.iter().filter(|s| s.state.waiting());
+        if let Some(first) = waiting.next() {
+            return Some((first.clone(), waiting.count()));
+        }
+        let free = !self.island.hidden()
+            && self.settings.idle_mode != IdleMode::Always
+            && !self.music_mini_active(now)
+            && now >= self.timer_done_until
+            && !self.timer_mini_active()
+            && !self.calendar_mini_active();
+        if !free {
+            return None;
+        }
+        let unix = win::unix_now();
+        let working = || list.iter().filter(|s| s.state == State::Working && !s.faded(unix));
+        // the one that has worked longest: it stays the same one while the others come and go
+        working().min_by_key(|s| s.prompted_at().unwrap_or(s.updated_at)).map(|s| (s.clone(), working().count() - 1))
+    }
+
+    /// Whether the closed island shows a session now.
+    pub(super) fn claude_mini_shown(&self) -> bool {
+        self.claude_mini_what(self.now()).is_some()
+    }
+
+    /// The closed island with a session on it: Claude's mark in its own colour, in a ring that breathes while the
+    /// session waits and goes round while it works. Beside it what the session wants and how many more wait; or what
+    /// it is called and for how long it has been at its prompt, or how many work where that is more than one. None when
+    /// there is nothing to show, so that `render` goes on to what upstream puts there.
+    pub(super) fn claude_mini(&self, mini_v: f32, now: f64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if mini_v <= 0.5 {
+            return None;
+        }
+        let (s, others) = self.claude_mini_what(now)?;
         let k = self.layout.scale;
+        let p = self.pal;
         // fades in and out as upstream's own contents of the closed island do (`render` in app.rs)
         let reveal = if self.island.hidden() { 1.0 } else { ((self.reveal.value(now) as f32 - 0.35) / 0.55).clamp(0.0, 1.0) };
         let tuck = (self.tuck.value(now) as f32).clamp(0.0, 1.0);
         let alpha = ((mini_v - 0.45) / 0.45).clamp(0.0, 1.0) * (1.0 - tuck * 2.0).clamp(0.0, 1.0) * reveal;
-        let icon = if first.state == State::WaitingQuestion { IconName::MessageCircleQuestionMark } else { IconName::ShieldQuestionMark };
-        let mut row = div()
+        let moving = (!self.settings.reduce_motion).then_some(now);
+        let waiting = s.state.waiting();
+        let says = match (waiting, others) {
+            (true, _) => self.claude_title(&s),
+            (false, 0) => s.name().to_string(),
+            (false, _) => self.trf("{n} working", &[Arg::Named("n", &(others + 1).to_string())]),
+        };
+        let small = |text: String, color: u32| div().flex_none().font_family(self.mono_font.clone()).text_size(px(10.5 * k)).text_color(rgb(color)).child(text);
+        let beside = match (waiting, others) {
+            (true, 0) | (false, 1..) => None,
+            (true, _) => Some(small(format!("+{others}"), ring::AMBER)),
+            (false, 0) => s.prompted_at().map(|at| small(tab::clock(win::unix_now().saturating_sub(at)), p.dim)),
+        };
+        let row = div()
             .size_full()
-            .px(px(9.0 * k))
+            .px(px(7.0 * k))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(6.0 * k))
-            .child(Self::icon(icon.path(), 12.5 * k, self.accent()))
-            .child(self.scroll_text(
-                "claude-mini".into(),
-                self.claude_title(&first).into(),
-                11.5,
-                false,
-                self.pal.text,
-                &self.active_font(),
-                true,
-                true,
-                true,
-                window,
-                cx,
-            ));
-        if others > 0 {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .font_family(self.mono_font.clone())
-                    .text_size(px(10.5 * k))
-                    .text_color(rgb(self.accent()))
-                    .child(format!("+{others}")),
-            );
-        }
+            .child(ring::ring(s.state, false, 18.0 * k, 1.6 * k, p.chip_off_bg, moving, ring::mark(10.0 * k, ring::CLAY).into_any_element()))
+            .child(self.scroll_text("claude-mini".into(), says.into(), 11.5, false, p.text, &self.active_font(), true, true, true, window, cx))
+            .children(beside);
         Some(div().size_full().opacity(alpha).child(row).into_any_element())
     }
 
