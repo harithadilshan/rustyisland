@@ -11,8 +11,8 @@ use island_core::geometry::{Layout, RectF};
 use island_core::i18n::Arg;
 use island_core::state::{Mode, Tab};
 
-use super::ring::{self, CLAY};
 use super::tab::{self, clock};
+use super::{art, ring};
 use crate::app::IslandView;
 use crate::win;
 
@@ -97,9 +97,14 @@ impl IslandView {
         })
     }
 
-    /// Whether the peek shows a session that waits: its ring breathes, so the card is drawn anew.
-    pub(super) fn claude_peeks_waiting(&self) -> bool {
-        matches!(self.claude_peeked(), Some(Peeked::Session(s)) if s.state.waiting())
+    /// Whether something moves on the card that peeks, so that it is drawn anew: the ring of a session that waits
+    /// breathes, and the user's own picture for the news may be an animated one.
+    pub(super) fn claude_peek_moves(&self) -> bool {
+        match self.claude_peeked() {
+            Some(Peeked::Session(s)) => s.state.waiting() || art::moves(s.state),
+            Some(Peeked::App(..)) => art::moves(State::Done),
+            None => false,
+        }
     }
 
     /// Gives the peek the card's size while the card is on show, and while it goes away: the session may be answered,
@@ -245,8 +250,8 @@ impl IslandView {
             .flex_row()
             .items_center()
             .gap(px(9.0 * k))
-            // Claude's own mark in its own colour, in a ring that says what the news is
-            .child(ring::ring(state, false, HEAD * k, 2.0 * k, p.chip_off_bg, moving, ring::mark(16.0 * k, CLAY).into_any_element()))
+            // Claude's own mark in its own colour, or the user's picture, in a ring that says what the news is
+            .child(ring::ring(state, false, HEAD * k, 2.0 * k, p.chip_off_bg, moving, art::inside(state, 24.0 * k, 16.0 * k, moving)))
             .child(
                 div()
                     .flex_1()
