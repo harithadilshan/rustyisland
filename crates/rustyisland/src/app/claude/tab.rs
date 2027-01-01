@@ -5,16 +5,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use island_core::claude::hook::Answer;
-use island_core::claude::usage::{self, Window as Spell};
 use island_core::claude::{Activity, Ask, Session, State, model_name};
 use island_core::i18n::Arg;
 use island_core::state::{Mode, Tab};
 
-use super::ring::{self, AMBER, CLAY, GREEN};
+use super::ring::{self, AMBER, GREEN};
 use crate::app::IslandView;
 use crate::win::claude::{Link, Place};
 use crate::win::{self, Event};
@@ -49,8 +47,6 @@ fn send(ask: &str, answer: Answer) {
 /// How tall a line of a command is set, and the row of the buttons below it, in design px.
 const CODE_LINE: f32 = 15.0;
 const BUTTONS: f32 = 22.0;
-/// How tall the line of the plan's figures is, below the cards.
-const LIMITS: f32 = 16.0;
 
 /// The lines of a command as a card shows them, and whether that is the whole of it. A request that names nothing
 /// (a tool the hook knows no words for) is not whole either: there is nothing to read.
@@ -80,13 +76,12 @@ const CONNECT: f32 = 20.0;
 /// How tall the cards are together, in design px: for the height of the open island.
 pub(super) fn height(sessions: &[Session], unix: u64) -> f32 {
     let card = |s: &Session| if s.answerable(unix) { 46.0 + 5.0 + ask_height(&s.target) + 2.0 } else { 46.0 };
-    let limits = if win::claude::usage().is_some() { 5.0 + LIMITS } else { 0.0 };
     if sessions.is_empty() {
         // the two lines that say so, and a line for each place Claude Code can be connected in
         let places = if win::claude_hook::has_wsl() { 2.0 } else { 1.0 };
-        return 12.0 + 20.0 + 17.0 + (CONNECT + 3.0) * places + 3.0 + limits;
+        return 12.0 + 20.0 + 17.0 + (CONNECT + 3.0) * places + 3.0;
     }
-    sessions.iter().map(card).sum::<f32>() + 4.0 * sessions.len().saturating_sub(1) as f32 + limits
+    sessions.iter().map(card).sum::<f32>() + 4.0 * sessions.len().saturating_sub(1) as f32
 }
 
 /// A time as a stopwatch shows it: "0:42", "12:05", "1:02:33".
@@ -213,7 +208,7 @@ impl IslandView {
             );
         }
         let list = SCROLL.with(|handle| self.scrolled("claude-list", handle, col));
-        div().flex_1().min_h(px(0.0)).flex().flex_col().gap(px(5.0 * k)).child(header).child(list).children(self.claude_limits(unix)).into_any_element()
+        div().flex_1().min_h(px(0.0)).flex().flex_col().gap(px(5.0 * k)).child(header).child(list).into_any_element()
     }
 
     /// A line of the empty tab for one of the places Claude Code runs in: whether its hook is in place, and a button
@@ -251,57 +246,6 @@ impl IslandView {
             Link::Off => row.child(div().flex_1()).child(button(self.tr("Connect"))),
             Link::Failed(said) => row.child(small(said, AMBER).flex_1()).child(button(self.tr("Try again"))),
         }
-    }
-
-    /// How much of the plan is used, in one line below the cards: the five hours and the week, each with a bar, its
-    /// per cent and the time until it starts anew. Claude Code fetches the figures when it sees fit, so its copy of
-    /// them can be hours old: the line is then dim and says how old. None where no figures are known.
-    fn claude_limits(&self, unix: u64) -> Option<Div> {
-        let figures = win::claude::usage()?;
-        let k = self.layout.scale;
-        let p = self.pal;
-        let small = |text: String, color: u32| div().flex_none().text_size(px(10.5 * k)).line_height(px(LIMITS * k)).text_color(rgb(color)).child(text);
-        let meter = |label: String, spell: Spell| {
-            // a spell that has started anew since the figures were fetched: what it held says nothing now
-            let known = !spell.passed(unix);
-            let full = if known { (spell.used / 100.0).clamp(0.0, 1.0) } else { 0.0 };
-            let bar = div().h_full().w(relative(full)).rounded_full().bg(rgb(if spell.used >= 80.0 { AMBER } else { CLAY }));
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0 * k))
-                .child(small(label, p.dim))
-                .child(div().flex_1().min_w(px(12.0 * k)).h(px(4.0 * k)).rounded_full().bg(rgba(p.track)).child(bar))
-                .child(small(if known { format!("{}%", spell.percent()) } else { "–".into() }, p.text).font_family(self.mono_font.clone()))
-                .children(spell.left(unix).map(|left| {
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(2.0 * k))
-                        .child(Self::icon(IconName::RotateCcw.path(), 9.0 * k, p.dim))
-                        .child(small(usage::span(left), p.dim))
-                }))
-        };
-        let old = figures.stale(unix);
-        Some(
-            div()
-                .flex_none()
-                .h(px(LIMITS * k))
-                .px(px(2.0 * k))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0 * k))
-                .when(old, |d| d.opacity(0.6))
-                .children(figures.five_hour.map(|spell| meter(self.tr("5 h"), spell)))
-                .children(figures.week.map(|spell| meter(self.tr("Week"), spell)))
-                .children(old.then(|| small(self.trf("{age} old", &[Arg::Named("age", &self.ago_text(unix, figures.fetched_at))]), p.dim))),
-        )
     }
 
     /// One session: its ring with the program it runs in, what it is called and where, what it does or asks or has
