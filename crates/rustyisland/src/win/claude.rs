@@ -6,13 +6,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use island_core::claude::{self, Session};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
     FindNextChangeNotification,
 };
-use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::core::HSTRING;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+};
+use windows::core::{BOOL, HSTRING};
 
 use super::log::log;
 use super::{Event, Tx, unix_now};
@@ -123,6 +127,85 @@ fn scan(dir: &Path, now: u64, signed_in: u64, skipped: &mut Vec<(PathBuf, u64)>)
     *skipped = unread;
     claude::arrange(&mut list, now);
     list
+}
+
+/// Takes a session off the list by deleting its file: the session that died without saying so, or one the user has seen
+/// enough of. A session that is alive writes its file again with its next change. The watcher tells the views.
+pub fn forget(id: &str) {
+    let Some(dir) = dir() else { return };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") || !entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE) {
+            continue;
+        }
+        // Found by what the file says, as the list is. The id comes out of a file, so no path is made of it.
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if claude::parse(&text, 0).is_ok_and(|s| s.id == id) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Brings the editor window of a session's project to the front. False when no window is titled that way: the session
+/// runs in a terminal, or its editor gives its windows titles of its own.
+pub fn focus_editor(project: &str, source: &str) -> bool {
+    struct Find<'a> {
+        project: &'a str,
+        source: &'a str,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let find = unsafe { &mut *(lp.0 as *mut Find<'_>) };
+        // a window of its own that is on screen or minimized, not a dialog of one
+        let own = unsafe { IsWindowVisible(hwnd).as_bool() && !GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null()) };
+        if own && claude::editor_window(&title(hwnd), find.project, find.source) {
+            find.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut find = Find { project, source, found: None };
+    // Windows lists them from the front to the back: of two windows on one folder, the one used last.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut find as *mut _ as isize));
+    }
+    let Some(hwnd) = find.found else { return false };
+    unsafe { focus(hwnd) };
+    true
+}
+
+fn title(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..got.max(0) as usize])
+    }
+}
+
+/// The steps of upstream's `appicon::focus_hwnd`, which is private to its file. Windows lets a program bring another
+/// one's window to the front only while it has the user's input, which a click on the island gives it.
+unsafe fn focus(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let own = GetCurrentThreadId();
+        let front = GetForegroundWindow();
+        let front_thread = if front.0.is_null() { 0 } else { GetWindowThreadProcessId(front, None) };
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        let joined_front = front_thread != 0 && front_thread != own && AttachThreadInput(own, front_thread, true).as_bool();
+        let joined = thread != 0 && thread != own && thread != front_thread && AttachThreadInput(own, thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if joined {
+            let _ = AttachThreadInput(own, thread, false);
+        }
+        if joined_front {
+            let _ = AttachThreadInput(own, front_thread, false);
+        }
+    }
 }
 
 /// One line per session that changed its state, came or went. Not what it asks or answers: that stays out of the log.
