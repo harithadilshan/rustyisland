@@ -6273,6 +6273,8 @@ impl IslandView {
                     })),
             );
         }
+        // claude-integration: the fork's switches, after the tabs' own
+        tab_icons = tab_icons.child(self.claude_switches(cx));
         let tabs_row = div()
             .w_full()
             .flex()
