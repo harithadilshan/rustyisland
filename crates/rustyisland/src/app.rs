@@ -6255,6 +6255,8 @@ impl IslandView {
                     })),
             );
         }
+        // claude-integration: the fork's two switches, at the end of this row
+        tabs_row = tabs_row.child(self.claude_switches(cx));
         let page = div()
             .flex()
             .flex_col()
