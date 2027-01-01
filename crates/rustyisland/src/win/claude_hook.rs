@@ -75,6 +75,8 @@ pub fn register(remove: bool) -> Result<String, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{shown} cannot be read ({e}): nothing changed")),
     };
+    // Said with the result: an entry that had to be left out.
+    let mut left_out = String::new();
     let change = if remove {
         setup::remove(&before)
     } else {
@@ -83,10 +85,18 @@ pub fn register(remove: bool) -> Result<String, String> {
         let (Some(exe), Some(folder)) = (exe, folder) else {
             return Err("the island's own paths are not known: nothing changed".into());
         };
-        setup::install(&before, &Hook { exe: &exe, folder: &folder })
+        let versions = claude_versions();
+        let interrupt = setup::knows_interrupt(&versions);
+        if !interrupt {
+            left_out = match versions.iter().min() {
+                Some((a, b, c)) => format!("; without the entry for Interrupt, which Claude Code {a}.{b}.{c} on this PC does not know"),
+                None => "; without the entry for Interrupt: no Claude Code was found here to tell whether it knows that event".into(),
+            };
+        }
+        setup::install(&before, &Hook { exe: &exe, folder: &folder, interrupt })
     };
     let text = match change.map_err(|e| format!("{shown} left as it is: {e}"))? {
-        Change::Same => return Ok(format!("{shown} already was as it should be")),
+        Change::Same => return Ok(format!("{shown} already was as it should be{left_out}")),
         Change::To(text) => text,
     };
     let kept = settings.with_extension("json.before-rustyisland");
@@ -106,7 +116,36 @@ pub fn register(remove: bool) -> Result<String, String> {
         return Err(format!("{shown} could not be written ({e}): left as it is"));
     }
     let as_it_was = if kept.exists() { format!(" (as it was: {})", kept.display().to_string().trim_start_matches(r"\\?\")) } else { String::new() };
-    Ok(if remove { format!("the hook is out of {shown}{as_it_was}") } else { format!("the hook is in {shown}{as_it_was}") })
+    Ok(if remove { format!("the hook is out of {shown}{as_it_was}") } else { format!("the hook is in {shown}{as_it_was}{left_out}") })
+}
+
+/// The versions of Claude Code on this PC that read the Windows user's settings: the `claude` command, and the copies
+/// that each version of the extension for Visual Studio Code and the desktop app carry in a folder named after it.
+/// They can differ, and the oldest decides what the settings may hold ([`setup::knows_interrupt`]).
+fn claude_versions() -> Vec<(u32, u32, u32)> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    /// No console window for a program started from one that has none.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut found = Vec::new();
+    // through `cmd`, which also finds a `claude.cmd` (an install with npm)
+    let asked = Command::new("cmd").args(["/d", "/c", "claude --version"]).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output();
+    if let Ok(out) = asked {
+        found.extend(setup::version(&String::from_utf8_lossy(&out.stdout)));
+    }
+    let named = |folder: PathBuf, prefix: &str| -> Vec<(u32, u32, u32)> {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.filter_map(|entry| setup::version(entry.file_name().to_string_lossy().strip_prefix(prefix)?)).collect()
+    };
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        found.extend(named(PathBuf::from(home).join(".vscode").join("extensions"), "anthropic.claude-code-"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        for app in std::fs::read_dir(PathBuf::from(local).join("Claude-Data")).into_iter().flatten().flatten() {
+            found.extend(named(app.path().join("claude-code"), ""));
+        }
+    }
+    found
 }
 
 /// The entry in Claude Code's settings follows the island to another folder (a newer version beside the old one), but
