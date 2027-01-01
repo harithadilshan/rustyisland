@@ -15,6 +15,8 @@ pub enum Tab {
     Shelf,
     /// Battery levels of connected devices.
     Devices,
+    /// claude-integration: Claude Code's sessions. Not one of `Settings::ALL_MAIN_TABS`: the app adds it to the tabs.
+    Claude,
     /// The gear: the island's own settings. Always available.
     Settings,
 }

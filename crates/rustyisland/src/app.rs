@@ -3778,6 +3778,8 @@ impl IslandView {
                 Tab::Clipboard => ("tab-clip", IconName::Clipboard.path()),
                 Tab::Shelf => ("tab-shelf", "icons/inbox.svg".into()),
                 Tab::Devices => ("tab-devices", "icons/bluetooth.svg".into()),
+                // claude-integration: not one of the settings' tabs, its icon is added below
+                Tab::Claude => continue,
                 Tab::Settings => ("tab-settings", IconName::Settings.path()),
             };
             icons = icons.child(self.tab_icon(tab, id, path, on_dark_media, cx));
@@ -4026,6 +4028,8 @@ impl IslandView {
             Tab::Clipboard => self.clipboard_body(cx).into_any_element(),
             Tab::Shelf => self.shelf_body(now, cx).into_any_element(),
             Tab::Devices => self.devices_body().into_any_element(),
+            // claude-integration: the fork's tab
+            Tab::Claude => self.claude_body(window, cx),
             Tab::Settings => self.settings_body(cx).into_any_element(),
         }
     }
@@ -6256,6 +6260,8 @@ impl IslandView {
                 Tab::Clipboard => ("vis-clip", IconName::Clipboard.path()),
                 Tab::Shelf => ("vis-shelf", "icons/inbox.svg".into()),
                 Tab::Devices => ("vis-devices", "icons/bluetooth.svg".into()),
+                // claude-integration: the fork's tab has its switch at the end of the row
+                Tab::Claude => continue,
                 Tab::Settings => continue,
             };
             tab_icons = tab_icons.child(
