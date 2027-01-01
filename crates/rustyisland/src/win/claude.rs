@@ -4,10 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use island_core::claude::hook::Answer;
-use island_core::claude::usage::Usage;
 use island_core::claude::{self, Session, Switches};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
@@ -34,8 +33,6 @@ const POLL: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(30);
 /// A hook's temporary file lives for milliseconds; one this old was left behind by a hook that was killed.
 const STALE_TMP_SECS: u64 = 60;
-/// Claude Code's own config file is a few hundred kilobytes; what is far larger is not read for two figures.
-const MAX_CONFIG: u64 = 16 * 1024 * 1024;
 /// The island's own note, in the folder of the session files, that a hook inside WSL is at work for this island.
 const WSL_SEEN: &str = "wsl-seen";
 
@@ -189,64 +186,6 @@ pub fn connect(place: Place, done: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// How much of the user's plan is used, as the freshest of Claude Code's copies of the figures says.
-static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
-
-pub fn usage() -> Option<Usage> {
-    *USAGE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Claude Code's own config file on Windows. It holds, among much else, its copy of the plan's figures.
-fn claude_config() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir).join(".claude.json")),
-        None => Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude.json")),
-    }
-}
-
-/// What the watcher remembers of Claude Code's config file from one reading to the next.
-#[derive(Default)]
-struct Config {
-    written: Option<SystemTime>,
-    read: Option<Instant>,
-    usage: Option<Usage>,
-}
-
-/// Takes the plan's figures anew from where Claude Code leaves them: the small files that a hook outside Windows
-/// writes (`usage` in the folder of the session files), and on Windows Claude Code's own config file. That file is
-/// large and written every few seconds while a session runs, so it is read only when it has changed, and then not
-/// more often than the folder is read with nothing written. Nothing but the figures is taken from it. True when the
-/// figures are not what they were.
-fn read_usage(dir: &Path, config: &mut Config) -> bool {
-    let mut all = Vec::new();
-    for entry in std::fs::read_dir(dir.join("usage")).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("json") && entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE) {
-            all.extend(std::fs::read_to_string(&path).ok().and_then(|text| claude::usage::parse(&text)));
-        }
-    }
-    if let Some(path) = claude_config() {
-        let written = std::fs::metadata(&path).ok().filter(|m| m.len() <= MAX_CONFIG).and_then(|m| m.modified().ok());
-        if written != config.written && config.read.is_none_or(|at| at.elapsed() >= RESCAN) {
-            config.read = Some(Instant::now());
-            match written.map(|_| std::fs::read_to_string(&path)) {
-                // not readable right now: as it was, and once more at the next turn
-                Some(Err(_)) => {}
-                text => {
-                    config.written = written;
-                    config.usage = text.and_then(Result::ok).and_then(|text| claude::usage::from_config(&text));
-                }
-            }
-        }
-        all.extend(config.usage);
-    }
-    let now = claude::usage::freshest(all);
-    let mut kept = USAGE.lock().unwrap_or_else(|e| e.into_inner());
-    let changed = *kept != now;
-    *kept = now;
-    changed
-}
-
 pub fn spawn(tx: Tx) {
     let Some(dir) = dir() else { return };
     let _ = std::thread::Builder::new().name("ri-claude".into()).spawn(move || {
@@ -255,7 +194,6 @@ pub fn spawn(tx: Tx) {
         let mut started = false;
         let mut shown: Option<Vec<Session>> = None;
         let mut skipped = Vec::new();
-        let mut config = Config::default();
         loop {
             // at the start, and again when the folder was deleted under us
             if watch.is_none() {
@@ -279,9 +217,7 @@ pub fn spawn(tx: Tx) {
                 acknowledge(&sessions, unix_now());
             }
             look_at_links(&dir, &sessions);
-            // the views draw the figures with the sessions, so new figures go out as the sessions do
-            let figures = switches().sessions && read_usage(&dir, &mut config);
-            if shown.as_ref() != Some(&sessions) || figures {
+            if shown.as_ref() != Some(&sessions) {
                 // what was already there when the island started is not news
                 let alerts = shown.as_deref().map(|before| claude::alerts(before, &sessions)).unwrap_or_default();
                 log_changes(shown.as_deref().unwrap_or_default(), &sessions);
