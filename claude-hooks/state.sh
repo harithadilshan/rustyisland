@@ -128,43 +128,6 @@ if [ -n "$activity" ]; then
     exit 0
 fi
 
-# How much of the user's plan is used. Claude Code keeps a copy of the figures in its own config file, which is large
-# and not documented: on any doubt nothing is written, and what was written before stays. Only the figures leave that
-# file, and they go into one of their own for each source.
-usage() {
-    [ -d "$dir" ] && command -v jq >/dev/null 2>&1 || exit 0
-    config=${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json
-    [ -f "$config" ] && [ -r "$config" ] || exit 0
-    # shellcheck disable=SC2016  # jq's variables, not the shell's
-    figures=$(jq -c '
-        def window:
-            objects
-            | (if (.utilization_precise | type) == "number" then .utilization_precise else .utilization end) as $used
-            | select($used | type == "number")
-            | {used: $used} + (if (.resets_at | type) == "string" then {resets: .resets_at} else {} end);
-        .cachedUsageUtilization | objects
-        | select(.fetchedAtMs | type == "number")
-        | (.fetchedAtMs / 1000 | floor) as $fetched
-        | .utilization | objects
-        | ([.five_hour | window | {five_hour: .}] + [.seven_day | window | {week: .}] | add) as $windows
-        | select($windows != null)
-        | {v: 1, fetched: $fetched} + $windows' "$config" 2>/dev/null) || exit 0
-    [ -n "$figures" ] || exit 0
-    name=linux
-    [ -z "${WSL_DISTRO_NAME:-}" ] || name=$(printf '%s' "wsl:$WSL_DISTRO_NAME" | tr -c 'A-Za-z0-9._-' '-')
-    file=$dir/usage/$name.json
-    had=
-    { IFS= read -r had; } 2>/dev/null <"$file"
-    [ "$had" != "$figures" ] || exit 0
-    [ -d "$dir/usage" ] || mkdir "$dir/usage" 2>/dev/null || [ -d "$dir/usage" ] || exit 0
-    tmp=$dir/usage/$name.$$.tmp
-    printf '%s' "$figures" >"$tmp" && { mv -f "$tmp" "$file" || { sleep 0.2 && mv -f "$tmp" "$file"; } || rm -f "${tmp:?}"; }
-}
-# when a session starts and when a turn ends, in the background: nothing waits for it
-case $event in
-SessionStart | Stop) ( usage ) </dev/null >/dev/null 2>&1 & ;;
-esac
-
 case $event in
 SessionStart)
     # Claude Code has no event for "the user allowed it". What it has is the session's env file, which the session's

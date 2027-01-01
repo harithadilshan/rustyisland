@@ -19,11 +19,7 @@ mkdir -p "$work/hooks" "$out" "$work/run"
 cp "$here/state.sh" "$hook"
 chmod 755 "$hook"
 export XDG_RUNTIME_DIR=$work/run WSL_DISTRO_NAME=Ubuntu
-# a home folder of its own, so that nothing of yours is read: only the installer's checks look at your settings
-real_config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-export HOME=$work/home
-mkdir -p "$HOME"
-unset CLAUDE_PROJECT_DIR CLAUDE_ENV_FILE CLAUDE_CODE_ENTRYPOINT CLAUDE_PID TERM_PROGRAM CLAUDE_CONFIG_DIR
+unset CLAUDE_PROJECT_DIR CLAUDE_ENV_FILE CLAUDE_CODE_ENTRYPOINT CLAUDE_PID TERM_PROGRAM
 sid=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab
 
 # the hook writes the state file in the background: wait for it
@@ -357,68 +353,6 @@ expect "a last usage of another shape: neither field" "$counted" 'none of none'
 ev "$(stop_of /t)"
 expect "no transcript: neither field" "$counted" 'none of none'
 
-echo "== the hook: how much of the plan is used"
-# without the made-up config folder of the sections above, which comes back after this one
-sessions_config=$CLAUDE_CONFIG_DIR
-unset CLAUDE_CONFIG_DIR
-config=$HOME/.claude.json
-usage=$out/usage/wsl-Ubuntu.json
-# cache <value of cachedUsageUtilization> [file]: Claude Code's config file, with other things in it
-cache() { printf '{"numStartups":3,"oauthAccount":{"emailAddress":"u@example.com"},"cachedUsageUtilization":%s,"other":"x"}' "$1" >"${2:-$config}"; }
-# figures <five_hour> <seven_day>
-figures() { printf '{"accountUuid":"11112222-secret","fetchedAtMs":1798790013123,"utilization":{"five_hour":%s,"seven_day":%s,"seven_day_opus":{"utilization":7}}}' "$1" "$2"; }
-used() { cat "${1:-$usage}" 2>/dev/null || echo '(no file)'; }
-# written <what> <expected content> [file]
-written() { local got; got=$(used "${3:-}"); ok "$([ "$got" = "$2" ] && echo yes)" "$1: $got" "(expected [$2])"; }
-five='{"utilization":39,"utilization_precise":38.5,"resets_at":"2027-01-01T14:20:00+00:00","limit":null}'
-week='{"utilization":24,"utilization_precise":24,"resets_at":"2027-01-08T02:30:00+00:00"}'
-both='{"v":1,"fetched":1798790013,"five_hour":{"used":38.5,"resets":"2027-01-01T14:20:00+00:00"},"week":{"used":24,"resets":"2027-01-08T02:30:00+00:00"}}'
-ev "$(stop)"
-ok "$([ ! -e "$out/usage" ] && echo yes)" "no config file: nothing made"
-cache "$(figures "$five" "$week")"
-for event in "$(prompt hi)" "$(asks Bash '{"command":"ls"}')" "{$(base),\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{},\"tool_response\":{}}" \
-    "$(batch)" "{$(base),\"hook_event_name\":\"StopFailure\",\"error\":\"x\"}" "{$(base),\"hook_event_name\":\"Interrupt\"}"; do
-    ev "$event"
-done
-act "$(pre Read '{"file_path":"/a"}')"
-ok "$([ ! -e "$out/usage" ] && echo yes)" "other events do not write the figures"
-ev "$(stop)"
-written "Stop: both windows, the precise figure, and nothing else of the file" "$both"
-ok "$([ "$(ls -A "$out/usage")" = wsl-Ubuntu.json ] && echo yes)" "named after the source, no temporary file left"
-before=$(stat -c %Y.%N "$usage")
-ev "$(stop)"
-ok "$([ -n "$before" ] && [ "$before" = "$(stat -c %Y.%N "$usage")" ] && echo yes)" "the same figures are not written again"
-for bad in '{"accountUuid":"a"}' "$(figures null null)" "$(figures '{"utilization":"39"}' null)" '"soon"' \
-    '{"utilization":{"five_hour":{"utilization":1}}}' 'null,"x":{'; do
-    cache "$bad"
-    ev "$(stop)"
-    written "left alone: ${bad:0:50}" "$both"
-done
-printf '{"numStartups":3}' >"$config"
-ev "$(stop)"
-written "no key: the older file stays" "$both"
-cache "$(figures '{"utilization":41,"utilization_precise":null,"resets_at":5}' null)"
-ev "$(start startup)"
-written "SessionStart: the plain figure, no reset, a null window left out" '{"v":1,"fetched":1798790013,"five_hour":{"used":41}}'
-cache "$(figures null "$week")"
-ev "$(start compact)"
-written "after compacting too: only the week" '{"v":1,"fetched":1798790013,"week":{"used":24,"resets":"2027-01-08T02:30:00+00:00"}}'
-cache "$(figures "$five" "$week")"
-WSL_DISTRO_NAME='' ev "$(stop)"
-written "outside WSL" "$both" "$out/usage/linux.json"
-WSL_DISTRO_NAME='My Distro(2)' ev "$(stop)"
-written "a name that cannot be a file's" "$both" "$out/usage/wsl-My-Distro-2-.json"
-mkdir -p "$work/other-config"
-cache "$(figures "$five" null)" "$work/other-config/.claude.json"
-CLAUDE_CONFIG_DIR=$work/other-config ev "$(stop)"
-written "CLAUDE_CONFIG_DIR's file when it is set" '{"v":1,"fetched":1798790013,"five_hour":{"used":38.5,"resets":"2027-01-01T14:20:00+00:00"}}'
-o=$(printf '%s' "$(stop)" | "$hook" "$work/not-there" 2>&1); rc=$?
-settle
-ok "$([ $rc -eq 0 ] && [ -z "$o" ] && [ ! -e "$work/not-there" ] && echo yes)" "no island folder: nothing made"
-rm -f "${config:?}" "${usage:?}" "${out:?}/usage/linux.json" "${out:?}/usage/wsl-My-Distro-2-.json"
-rmdir "$out/usage"
-export CLAUDE_CONFIG_DIR=$sessions_config
-
 echo "== the hook: the island answers a permission request"
 export CLAUDE_CODE_ENTRYPOINT=claude-vscode
 answers=$out/answers
@@ -616,9 +550,9 @@ ok "$([ $rc -eq 0 ] && [ "$(jq -c . "$cfg/settings.json")" = '{}' ] && [ ! -e "$
 echo "== the installer: a copy of your own settings"
 cfg=$work/c2
 mkdir -p "$cfg"
-if [ -f "$real_config/settings.json" ]; then
+if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ]; then
     # without this hook's own entries: it may well be installed already
-    without_ours "$real_config/settings.json" >"$work/own.json"
+    without_ours "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" >"$work/own.json"
     cp "$work/own.json" "$cfg/settings.json"
     inst --dir "$out" >/dev/null 2>&1; rc=$?
     ok "$([ $rc -eq 0 ] && [ "$(count_ours "$cfg/settings.json")" = 14 ] && echo yes)" "install: 14 entries of ours"
