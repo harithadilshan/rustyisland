@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use island_core::claude::{Session, State};
+use island_core::claude::{Session, State, Switches};
 use island_core::i18n::Arg;
 use island_core::motion::Spring;
 use island_core::notifications::Notif;
@@ -29,6 +29,16 @@ fn current() -> MutexGuard<'static, Vec<Session>> {
     SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The sessions the island shows: all of them, or none while they are switched off in Settings.
+fn shown() -> Vec<Session> {
+    if win::claude::switches().sessions { current().clone() } else { Vec::new() }
+}
+
+/// Whether one of the sessions the island shows waits for the user.
+fn one_waits() -> bool {
+    win::claude::switches().sessions && current().iter().any(|s| s.state.waiting())
+}
+
 /// An id for a notification about a session: above every id Windows gives out, and just below the island's own ids
 /// (`island_core::notifications::is_own`). So it is held back like any app's notification (Do Not Disturb, a full
 /// screen, a focus session, "Popups off"), which the island's own are not.
@@ -41,6 +51,9 @@ impl IslandView {
     /// The watcher's news: the sessions as they are now, and those among them the user should hear about.
     pub(super) fn claude_changed(&mut self, sessions: &[Session], alerts: Vec<Session>) {
         *current() = sessions.to_vec();
+        // Switched off, the island shows no session: what it still says about one leaves with the rest below.
+        let switches = win::claude::switches();
+        let (sessions, alerts) = if switches.sessions { (sessions, alerts) } else { (&[][..], Vec::new()) };
         // What a notification says about a session holds only while the session stays as it is. Once the session is
         // answered, works again, ends or has something new to say, its notification leaves the list by itself.
         let peeked = self.feed.latest().map(|n| n.id);
@@ -67,15 +80,68 @@ impl IslandView {
         if alerts.iter().any(|s| s.state.waiting()) && self.island.mode() != Mode::Open && self.settings.tab_shown(Tab::Notifications) {
             self.island.select_tab(Tab::Notifications);
         }
-        // One view tells all of them, with a notification that every monitor's island peeks.
+        // One view tells all of them, with a notification that every monitor's island peeks. With the popups switched
+        // off it is listed without a peek and without a sound, and the session's row still gets its dot.
         if !self.is_primary {
             return;
         }
         for s in alerts {
             let title = self.claude_title(&s);
             let notif = Notif { id: notif_id(), aumid: format!("{SOURCE}{}", s.id), app: "Claude".into(), title, body: s.detail, at: s.updated_at };
-            let _ = self.tx.send(Event::Toast { notif, icon: None, peek: true, silent: false });
+            let _ = self.tx.send(Event::Toast { notif, icon: None, peek: switches.popups, silent: false });
         }
+    }
+
+    /// The fork's two switches in the Settings tab, at the right end of the row of tabs: "Claude", whether the island
+    /// shows the sessions at all, and "Popups", whether one that starts to wait or finishes opens a peek. They stand in
+    /// that row because the page has no line to spare: it fills the open island, which is as tall as it gets.
+    pub(super) fn claude_switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let k = self.layout.scale;
+        let on = win::claude::switches();
+        div()
+            .ml_auto()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0 * k))
+            .child(self.claude_chip("claude-sessions", "Claude".into(), on.sessions, cx, |s| s.sessions = !s.sessions))
+            // dimmed while it has nothing to act on: no session shown, no popup of one
+            .child(
+                div()
+                    .when(!on.sessions, |d| d.opacity(0.4))
+                    .child(self.claude_chip("claude-popups", self.tr("Popups"), on.popups, cx, |s| s.popups = !s.popups)),
+            )
+    }
+
+    /// A switch in the look of upstream's `chip_c`, a little narrower, and as tall as the tab chips it stands beside. The
+    /// row does not wrap and the page has no line to spare: two wider chips would stick out of the row in the languages
+    /// with a long word for "Tabs", and a taller one would make the page scroll.
+    fn claude_chip(&self, id: &'static str, label: String, on: bool, cx: &mut Context<Self>, change: fn(&mut Switches)) -> impl IntoElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        div()
+            .id(id)
+            .flex_none()
+            .px(px(5.0 * k))
+            .py(px(3.5 * k))
+            .rounded_md()
+            .cursor_pointer()
+            .bg(rgba(if on { p.chip_on_bg } else { p.chip_off_bg }))
+            .text_color(rgb(if on { p.chip_on_text } else { p.text }))
+            .text_size(px(10.5 * k))
+            .line_height(px(12.5 * k))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.claude_switch(cx, change)))
+    }
+
+    fn claude_switch(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Switches)) {
+        let mut switches = win::claude::switches();
+        change(&mut switches);
+        win::claude::set_switches(switches);
+        // every monitor's view takes the sessions anew, to show them or to drop them
+        let sessions = current().clone();
+        let _ = self.tx.send(Event::Claude { sessions, alerts: Vec::new() });
+        cx.notify();
     }
 
     /// "demo-app needs permission": a session and its state in a few words.
@@ -104,7 +170,7 @@ impl IslandView {
     /// How many rows the Notifications tab lists while there are sessions, for the height of the open island: the
     /// sessions and the other notifications. None leaves the count to upstream.
     pub(super) fn claude_tab_rows(&self) -> Option<usize> {
-        let sessions = current().len();
+        let sessions = if win::claude::switches().sessions { current().len() } else { 0 };
         if self.island.tab() != Tab::Notifications || sessions == 0 {
             return None;
         }
@@ -115,7 +181,7 @@ impl IslandView {
 
     /// The sessions as the first rows of the Notifications tab's list.
     pub(super) fn claude_rows(&self, mut list: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let sessions = current().clone();
+        let sessions = shown();
         let now = win::unix_now();
         for s in &sessions {
             list = list.child(self.claude_row(s, now, window, cx));
@@ -244,7 +310,7 @@ impl IslandView {
     /// window and with "Always hide" too, which is the point of it, but not over a program in full screen, where the
     /// user's switch keeps the island away.
     pub(super) fn claude_waiting_shown(&self) -> bool {
-        !self.island.hidden_by_fullscreen() && current().iter().any(|s| s.state.waiting())
+        !self.island.hidden_by_fullscreen() && one_waits()
     }
 
     /// The closed island while a session waits: what it wants, and how many more wait. None when there is nothing to
