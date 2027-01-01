@@ -417,6 +417,40 @@ fn change(before: Members, after: Members) -> Change {
     Change::To(text)
 }
 
+/// The lines that end the two scripts inside [`wsl_script`]. No line of either script may be one of them.
+const HOOK_ENDS: &str = "RUSTYISLAND_HOOK_ENDS";
+const INSTALLER_ENDS: &str = "RUSTYISLAND_INSTALLER_ENDS";
+
+/// A script for `sh` inside WSL that installs the hook there. It unpacks the hook and its installer, which the
+/// island's program carries with it, into a folder of its own, runs the installer for `folder`, the island's folder of
+/// session files as Windows names it, and takes its folder away again. None where it cannot be written down safely: a
+/// script with a line that would end it early, a folder whose name has a line break.
+pub fn wsl_script(hook: &str, installer: &str, folder: &str) -> Option<String> {
+    let lines = |text: &str| {
+        let mut text = text.replace("\r\n", "\n");
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    };
+    let (hook, installer) = (lines(hook), lines(installer));
+    if hook.lines().any(|line| line == HOOK_ENDS) || installer.lines().any(|line| line == INSTALLER_ENDS) || folder.contains(['\n', '\r']) {
+        return None;
+    }
+    // inside single quotes a shell takes everything as it stands, but for the quote itself
+    let folder = folder.replace('\'', r"'\''");
+    Some(format!(
+        "set -eu\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cat >\"$d/state.sh\" <<'{HOOK_ENDS}'\n\
+         {hook}{HOOK_ENDS}\n\
+         cat >\"$d/install.sh\" <<'{INSTALLER_ENDS}'\n\
+         {installer}{INSTALLER_ENDS}\n\
+         sh \"$d/install.sh\" --dir '{folder}'\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -796,5 +830,51 @@ mod tests {
 }
 "#;
         assert_eq!(changed(remove(settings)), expected);
+    }
+
+    #[test]
+    fn the_script_for_wsl_carries_both_scripts_whole_and_names_the_folder() {
+        let hook = "#!/bin/sh\necho \"$1\" 'a' `b`\n";
+        let installer = "#!/bin/sh\r\ncp \"$here/state.sh\" \"$hook\"\r\n";
+        let script = wsl_script(hook, installer, FOLDER).unwrap();
+        assert!(script.starts_with("set -eu\nd=$(mktemp -d)\ntrap 'rm -rf \"$d\"' EXIT\n"), "{script}");
+        // each script between its own two lines, as it was written, with the line ends of a shell
+        assert!(script.contains("cat >\"$d/state.sh\" <<'RUSTYISLAND_HOOK_ENDS'\n#!/bin/sh\necho \"$1\" 'a' `b`\nRUSTYISLAND_HOOK_ENDS\n"), "{script}");
+        assert!(script.contains("<<'RUSTYISLAND_INSTALLER_ENDS'\n#!/bin/sh\ncp \"$here/state.sh\" \"$hook\"\nRUSTYISLAND_INSTALLER_ENDS\n"), "{script}");
+        assert!(script.ends_with(&format!("sh \"$d/install.sh\" --dir '{FOLDER}'\n")), "{script}");
+        assert!(!script.contains('\r'));
+    }
+
+    #[test]
+    fn the_fork_s_own_two_scripts_can_be_sent() {
+        let hook = include_str!("../../../../claude-hooks/state.sh");
+        let installer = include_str!("../../../../claude-hooks/install.sh");
+        let script = wsl_script(hook, installer, FOLDER).unwrap();
+        assert!(script.len() > hook.len() + installer.len() - 2000, "both are in it");
+        if let Some(to) = std::env::var_os("RUSTYISLAND_WSL_SCRIPT_TO") {
+            // for a look at the script, and a run of it by hand inside WSL
+            std::fs::write(to, script).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_script_without_a_last_line_end_still_ends_before_its_mark() {
+        let script = wsl_script("echo hook", "echo installer", FOLDER).unwrap();
+        assert!(script.contains("\necho hook\nRUSTYISLAND_HOOK_ENDS\n") && script.contains("\necho installer\nRUSTYISLAND_INSTALLER_ENDS\n"), "{script}");
+    }
+
+    #[test]
+    fn a_quote_in_the_folder_s_name_cannot_end_its_quotes() {
+        let script = wsl_script("a\n", "b\n", r"C:\Users\o'neil\claude; rm -rf ~").unwrap();
+        assert!(script.ends_with("--dir 'C:\\Users\\o'\\''neil\\claude; rm -rf ~'\n"), "{script}");
+    }
+
+    #[test]
+    fn what_cannot_be_written_down_safely_gives_no_script() {
+        assert_eq!(wsl_script("a\nRUSTYISLAND_HOOK_ENDS\nb\n", "c\n", FOLDER), None);
+        assert_eq!(wsl_script("a\n", "c\nRUSTYISLAND_INSTALLER_ENDS\n", FOLDER), None);
+        assert_eq!(wsl_script("a\n", "c\n", "C:\\a\nb"), None);
+        // the other script's mark is only a line of text there
+        assert!(wsl_script("a\nRUSTYISLAND_INSTALLER_ENDS\n", "c\n", FOLDER).is_some());
     }
 }
