@@ -263,7 +263,7 @@ The hook recognises the command by the way Claude Code 2.1 starts one, `... eval
 <file>`, which is not documented. Should a later version start commands differently, nothing breaks: a session then
 waits until its command has finished, as it does for other tools. To check after an update of Claude Code, let a session
 run `sleep 20 && touch island-check.txt`, allow it, and see the island's line go away at once and not 20 seconds later.
-`sleep 20` alone is no test: Claude Code runs it without asking.
+`sleep 20` alone is no test, and neither is a session in auto mode: Claude Code runs both without asking.
 
 **What it costs.** Claude Code measured 7 ms for the hook at a tool call that changes nothing, which is what most calls
 are (WSL 2, where starting a process is slow). The line in the env file adds 1.5 ms to a Bash command. When the state
@@ -277,6 +277,9 @@ ends.
 
 - One waiting call is remembered for each session. When two prompts are open at once (two subagents), the island names
   the later one and stops saying "waits" when that one is answered.
+- A session in auto mode asks less: Claude Code decides most tool calls itself, and for those no `PermissionRequest`
+  comes. The island then shows the session as working until it is done. Seen with the check command above in the
+  Visual Studio Code extension.
 - A session that is killed says nothing. Its file stays until it expires (see "Ageing") or you take it off the list.
 - A session without a window (`claude -p` in a script) is a session too: it is listed while it runs, and its "done"
   goes when its process ends.
