@@ -436,6 +436,8 @@ impl Settings {
             Tab::Clipboard => Some("clipboard"),
             Tab::Shelf => Some("shelf"),
             Tab::Devices => Some("devices"),
+            // claude-integration: the fork's tab is shown and hidden by a switch of its own, in a file of its own
+            Tab::Claude => None,
             Tab::Settings => None,
         }
     }
