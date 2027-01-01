@@ -200,6 +200,35 @@ pub fn alerts(before: &[Session], now: &[Session]) -> Vec<Session> {
         .collect()
 }
 
+/// Whether a window with this title is the editor window of a session's project, so that a click on the session can
+/// bring it to the front.
+///
+/// Visual Studio Code calls its windows "file - folder - Visual Studio Code", and a folder it has opened in WSL
+/// "folder [WSL: Ubuntu]". So a session from `wsl:Ubuntu` is found by its folder with that mark, whatever the editor
+/// calls itself, and any other session by its folder in a window of Visual Studio Code.
+pub fn editor_window(title: &str, project: &str, source: &str) -> bool {
+    if project.is_empty() {
+        return false;
+    }
+    let title = title.to_lowercase();
+    let wsl = source.strip_prefix("wsl:").filter(|distro| !distro.is_empty());
+    let folder = match wsl {
+        Some(distro) => format!("{project} [WSL: {distro}]").to_lowercase(),
+        None => project.to_lowercase(),
+    };
+    // The folder as a part of its own between the title's " - ": "app" is not the folder of a window on "my-app". A
+    // folder's name may hold a " - " itself, so the title is not split at them.
+    let mut after_folder = title.match_indices(folder.as_str()).filter_map(|(at, _)| {
+        let (before, after) = (&title[..at], &title[at + folder.len()..]);
+        let whole = (before.is_empty() || before.ends_with(" - ")) && (after.is_empty() || after.starts_with(" - "));
+        whole.then_some(after)
+    });
+    match wsl {
+        Some(_) => after_folder.next().is_some(),
+        None => after_folder.any(|after| after.contains(" - visual studio code")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +459,61 @@ mod tests {
         assert_eq!(alerts(&[question], &[asks("Bash: git push")]).len(), 1);
         let done = |detail: &str| Session { detail: detail.into(), ..s("a", State::Done, 100) };
         assert_eq!(alerts(&[done("First answer.")], &[done("Second answer.")]).len(), 1);
+    }
+
+    #[test]
+    fn a_wsl_session_s_window_is_the_one_with_its_folder_and_distro() {
+        let mine = |title: &str| editor_window(title, "api-server", "wsl:Ubuntu");
+        assert!(mine("main.rs - api-server [WSL: Ubuntu] - Visual Studio Code"));
+        assert!(mine("● main.rs - api-server [WSL: Ubuntu] - Visual Studio Code"));
+        // no file open, another profile, another build of the editor, a title set to the folder alone
+        assert!(mine("api-server [WSL: Ubuntu] - Visual Studio Code"));
+        assert!(mine("main.rs - api-server [WSL: Ubuntu] - Work - Visual Studio Code - Insiders"));
+        assert!(mine("main.rs - api-server [WSL: Ubuntu] - Cursor"));
+        assert!(mine("api-server [WSL: Ubuntu]"));
+        assert!(mine("MAIN.RS - API-Server [wsl: ubuntu] - Visual Studio Code"));
+
+        // the same folder opened on Windows, or in another distro
+        assert!(!mine("main.rs - api-server - Visual Studio Code"));
+        assert!(!mine("main.rs - api-server [WSL: Debian] - Visual Studio Code"));
+        // another folder that ends or starts the same way
+        assert!(!mine("main.rs - old-api-server [WSL: Ubuntu] - Visual Studio Code"));
+        assert!(!mine("main.rs - my api-server [WSL: Ubuntu] - Visual Studio Code"));
+        // a file or a page that only names it
+        assert!(!mine("api-server [WSL: Ubuntu].md - notes [WSL: Ubuntu] - Visual Studio Code"));
+        assert!(!mine("api-server - Search"));
+        assert!(!mine(""));
+    }
+
+    #[test]
+    fn a_folder_s_name_may_hold_the_title_s_own_separator() {
+        assert!(editor_window("a.txt - notes - 2026 [WSL: Ubuntu] - Visual Studio Code", "notes - 2026", "wsl:Ubuntu"));
+        assert!(editor_window("a.txt - notes - 2026 - Visual Studio Code", "notes - 2026", "windows"));
+        // "notes" stands between two separators there, and is still not that window's folder
+        assert!(!editor_window("a.txt - notes - 2026 [WSL: Ubuntu] - Visual Studio Code", "notes", "wsl:Ubuntu"));
+    }
+
+    #[test]
+    fn a_session_on_windows_is_found_in_a_window_of_visual_studio_code() {
+        let mine = |title: &str| editor_window(title, "web app", "windows");
+        assert!(mine("index.ts - web app - Visual Studio Code"));
+        assert!(mine("web app - Visual Studio Code"));
+        assert!(mine("index.ts - web app - Visual Studio Code [Administrator]"));
+        assert!(mine("index.ts - web app - Work - Visual Studio Code - Insiders"));
+        // the folder's name in the title of anything else
+        assert!(!mine("web app - Google Chrome"));
+        assert!(!mine("web app"));
+        // its WSL twin, and a file called like the folder
+        assert!(!mine("index.ts - web app [WSL: Ubuntu] - Visual Studio Code"));
+        assert!(!mine("web app.md - notes - Visual Studio Code"));
+        // a source that says nothing is taken as Windows
+        assert!(editor_window("index.ts - web app - Visual Studio Code", "web app", ""));
+        assert!(editor_window("index.ts - web app - Visual Studio Code", "web app", "wsl:"));
+    }
+
+    #[test]
+    fn a_session_without_a_project_has_no_window() {
+        assert!(!editor_window("main.rs - api-server [WSL: Ubuntu] - Visual Studio Code", "", "wsl:Ubuntu"));
+        assert!(!editor_window(" - Visual Studio Code", "", "windows"));
     }
 }
