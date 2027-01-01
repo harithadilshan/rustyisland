@@ -107,6 +107,11 @@ fn first(text: &str) -> String {
     one_line(&line.replace("**", "").replace('`', ""), MAX_DETAIL)
 }
 
+/// What a tool at work is told by: the first line of what it works on that says something.
+fn brief(target: &str) -> String {
+    one_line(target.lines().find(|line| !line.trim().is_empty()).unwrap_or(""), MAX_ACTIVITY)
+}
+
 /// The program a session runs in, by how Claude Code was started.
 fn host(entrypoint: &str, term_program: &str) -> &'static str {
     match entrypoint {
@@ -316,7 +321,7 @@ pub fn step(event: &Event, around: &Around<'_>) -> Step {
                 next.state = "working";
                 next.detail = next.prompt.clone();
                 next.tool = one_line(tool, MAX_NAME);
-                next.target = one_line(target.lines().next().unwrap_or(""), MAX_ACTIVITY);
+                next.target = brief(target);
                 next.options.clear();
             }
         }
@@ -364,9 +369,10 @@ pub fn step(event: &Event, around: &Around<'_>) -> Step {
             next.waits_id.clear();
             next.waits_call.clear();
             next.calls.clear();
-            let size = event.0.get("context_window").and_then(|w| w.get("context_window_size")).and_then(Value::as_u64);
-            if let Some(pair) = around.transcript_tail.and_then(context_used).zip(size.filter(|size| *size > 0)) {
-                next.context = Some(pair);
+            if name == "Stop" {
+                // counted anew with every answer; an answer that cannot be counted leaves no figure of an earlier one
+                let size = event.0.get("context_window").and_then(|w| w.get("context_window_size")).and_then(Value::as_u64);
+                next.context = around.transcript_tail.and_then(context_used).zip(size.filter(|size| *size > 0));
             }
         }
         "Interrupt" => {
@@ -493,14 +499,25 @@ pub fn without_ask(file: &str, id: &str) -> Option<String> {
 }
 
 /// The session's file once the request `id` is answered, here or in the session's own window: back at work on the
-/// prompt. None when the file has moved on by itself.
-pub fn settled(file: &str, id: &str, now: u64) -> Option<String> {
+/// prompt. `runs` says that it was allowed, so the tool that waited is the one at work now; an answer given in the
+/// session's own window is not known, and shows no tool. None when the file has moved on by itself.
+pub fn settled(file: &str, id: &str, now: u64, runs: bool) -> Option<String> {
     let mut file = asking(file, id)?;
     let hook = file.get("hook").and_then(Value::as_object).cloned().unwrap_or_default();
     file.insert("state".into(), "working".into());
     file.insert("detail".into(), hook.get("prompt").and_then(Value::as_str).unwrap_or("").into());
-    for key in ["tool", "target", "options", "ask", "ask_wait"] {
+    let target = file.get("target").and_then(Value::as_str).map(brief).filter(|target| runs && !target.is_empty());
+    for key in ["target", "options", "ask", "ask_wait"] {
         file.remove(key);
+    }
+    match target {
+        Some(target) => {
+            file.insert("target".into(), target.into());
+        }
+        None if !runs => {
+            file.remove("tool");
+        }
+        None => {}
     }
     if let Some(prompted) = hook.get("prompted").and_then(Value::as_u64) {
         file.insert("elapsed".into(), now.saturating_sub(prompted).into());
@@ -769,16 +786,24 @@ mod tests {
         let mut stop = ev("Stop");
         stop["context_window"] = serde_json::json!({"context_window_size": 1_000_000});
         assert_eq!(run.after(stop.clone()).context, Some((410_012, 1_000_000)));
-        // kept through the next turn, until the next answer is measured
-        run.tail = None;
+        // kept through the next turn, until the next answer is counted
         assert_eq!(run.after(prompt("more")).context, Some((410_012, 1_000_000)));
-        assert_eq!(run.after(stop.clone()).context, Some((410_012, 1_000_000)));
-        // a transcript that says nothing, or an event without the window's size: no new figure
+        assert_eq!(run.after(bash("PreToolUse", "ls", "t1")).context, Some((410_012, 1_000_000)));
+        // an answer that cannot be counted leaves no figure of an earlier one: a transcript that says nothing, none
+        // at all, an event without the window's size
         run.tail = Some("{\"type\":\"user\"}\nnot json \"usage\"\n".into());
-        assert_eq!(run.after(stop).context, Some((410_012, 1_000_000)));
+        assert_eq!(run.after(stop.clone()).context, None);
+        run.tail = None;
+        assert_eq!(run.after(stop).context, None);
         let mut fresh = Run::new();
         fresh.tail = Some(usage(5));
         assert_eq!(fresh.after(ev("Stop")).context, None);
+        // an answer that failed says nothing about the context: the last count stays
+        run.tail = Some(usage(7));
+        let mut counted = ev("Stop");
+        counted["context_window"] = serde_json::json!({"context_window_size": 1_000_000});
+        assert_eq!(run.after(counted).context, Some((410_007, 1_000_000)));
+        assert_eq!(run.after(ev("StopFailure")).context, Some((410_007, 1_000_000)));
     }
 
     #[test]
@@ -826,12 +851,17 @@ mod tests {
         let Step::Ask { file, id } = run.step(bash("PermissionRequest", "make", "")) else { panic!("no request") };
         assert!(still_asks(&file, &id) && !still_asks(&file, "another"));
 
-        let settled = settled(&file, &id, run.now + 7).unwrap();
+        // denied, or answered where the island cannot see how: no tool is at work that it knows of
+        let settled = settled(&file, &id, run.now + 7, false).unwrap();
         let s = claude::parse(&settled, run.now + 7).unwrap();
         assert_eq!((s.state, s.detail.as_str(), s.tool.as_str(), s.ask, s.elapsed), (State::Working, "build it", "", None, Some(7)));
         // settled once: the file no longer waits, so a second answer finds nothing to do
-        assert_eq!(super::settled(&settled, &id, run.now + 8), None);
+        assert_eq!(super::settled(&settled, &id, run.now + 8, true), None);
         assert!(!still_asks(&settled, &id));
+        // allowed: the command that waited runs
+        let allowed = super::settled(&file, &id, run.now + 7, true).unwrap();
+        let s = claude::parse(&allowed, run.now + 7).unwrap();
+        assert_eq!((s.state, s.detail.as_str(), s.tool.as_str(), s.target.as_str(), s.ask), (State::Working, "build it", "Bash", "make", None));
 
         let plain = without_ask(&file, &id).unwrap();
         let s = claude::parse(&plain, run.now).unwrap();
