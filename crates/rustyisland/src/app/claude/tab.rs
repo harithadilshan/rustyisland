@@ -1,0 +1,325 @@
+//! The Claude tab of the open island: every session as a card, the ones that need the user first.
+//! Not in upstream rustyisland: this file belongs to the fork's claude-integration (`docs/claude-integration.md`).
+
+use std::sync::Mutex;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use island_core::claude::hook::Answer;
+use island_core::claude::{Activity, Ask, Session, State, model_name};
+use island_core::i18n::Arg;
+
+use super::ring::{self, AMBER};
+use crate::app::IslandView;
+use crate::win;
+
+thread_local! {
+    /// How far the list is scrolled. Kept here and not in the view: the view is upstream's, and gets no new field.
+    static SCROLL: ScrollHandle = ScrollHandle::new();
+}
+
+/// How much of a command a card shows. What does not fit here cannot be allowed here: nothing is allowed unread.
+const ASK_LINES: usize = 3;
+const ASK_LINE: usize = 60;
+
+/// The requests answered in the island, until the session's file says that the answer has arrived: the buttons go at
+/// once, and a second click cannot send a second answer.
+static SENT: Mutex<Vec<(String, Answer)>> = Mutex::new(Vec::new());
+
+fn sent(ask: &str) -> Option<Answer> {
+    SENT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(id, _)| id == ask).map(|(_, answer)| *answer)
+}
+
+fn send(ask: &str, answer: Answer) {
+    if !win::claude::answer(ask, answer) {
+        return;
+    }
+    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    sent.push((ask.to_string(), answer));
+    let extra = sent.len().saturating_sub(16);
+    sent.drain(..extra);
+}
+
+/// The lines of a command as a card shows them, and whether that is the whole of it.
+fn ask_lines(target: &str) -> (Vec<&str>, bool) {
+    let lines: Vec<&str> = target.lines().collect();
+    let whole = lines.len() <= ASK_LINES && lines.iter().all(|line| line.chars().count() <= ASK_LINE) && !target.ends_with('…');
+    (lines.into_iter().take(ASK_LINES).collect(), whole)
+}
+
+/// How tall the cards are together, in design px: for the height of the open island.
+pub(super) fn height(sessions: &[Session], unix: u64) -> f32 {
+    let card = |s: &Session| if s.answerable(unix) { 112.0 + 14.0 * (ask_lines(&s.target).0.len().max(1) - 1) as f32 } else { 46.0 };
+    sessions.iter().map(card).sum::<f32>() + 4.0 * sessions.len().saturating_sub(1) as f32
+}
+
+/// A time as a stopwatch shows it: "0:42", "12:05", "1:02:33".
+fn clock(secs: u64) -> String {
+    let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+impl IslandView {
+    /// The tab's page: a line that sums the sessions up, and their cards.
+    pub(in crate::app) fn claude_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let sessions = super::shown();
+        let unix = win::unix_now();
+        let moving = (!self.settings.reduce_motion).then(|| self.now());
+        let waiting = sessions.iter().filter(|s| s.state.waiting()).count();
+        let working = sessions.iter().filter(|s| s.state == State::Working && !s.faded(unix)).count();
+
+        let chip = |text: String, bg: Rgba, fg: u32| {
+            div().flex_none().px(px(6.0 * k)).py(px(1.5 * k)).rounded_full().bg(bg).text_color(rgb(fg)).text_size(px(10.5 * k)).child(text)
+        };
+        let count = |key: &str, n: usize| self.trf(key, &[Arg::Named("n", &n.to_string())]);
+        let mut header = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0 * k))
+            .px(px(2.0 * k))
+            .child(div().text_size(px(12.5 * k)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text)).child("Claude"));
+        if waiting > 0 {
+            header = header.child(chip(count("{n} waiting", waiting), rgba((AMBER << 8) | 0x38), AMBER));
+        }
+        if working > 0 {
+            header = header.child(chip(count("{n} working", working), rgba(p.chip_off_bg), p.text));
+        }
+        if !sessions.is_empty() {
+            header = header.child(div().ml_auto().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(count("{n} open", sessions.len())));
+        }
+
+        let mut col = div().flex().flex_col().gap(px(4.0 * k));
+        for s in &sessions {
+            col = col.child(self.claude_card(s, unix, moving, window, cx));
+        }
+        if sessions.is_empty() {
+            col = col.child(
+                div()
+                    .p(px(8.0 * k))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0 * k))
+                    .text_size(px(12.0 * k))
+                    .text_color(rgb(p.dim))
+                    .child(self.tr("No Claude Code session is open"))
+                    .child(div().text_size(px(10.5 * k)).child(self.tr("Sessions show up here once Claude Code's hook is installed"))),
+            );
+        }
+        let list = SCROLL.with(|handle| self.scrolled("claude-list", handle, col));
+        div().flex_1().min_h(px(0.0)).flex().flex_col().gap(px(5.0 * k)).child(header).child(list).into_any_element()
+    }
+
+    /// One session: its ring with the program it runs in, what it is called and where, what it does or asks or has
+    /// answered, and for how long. A click goes to its window.
+    fn claude_card(&self, s: &Session, unix: u64, moving: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let faded = s.faded(unix);
+        let waiting = s.state.waiting();
+        let (open, forget) = (s.id.clone(), s.id.clone());
+        // beside the name: the project where the session has a title of its own, and that it runs in WSL
+        let place = if s.source.starts_with("wsl:") { "WSL" } else { "" };
+        let tag = match (s.title.is_empty(), place.is_empty()) {
+            (true, _) => place.to_string(),
+            (false, true) => s.project.clone(),
+            (false, false) => format!("{} · {place}", s.project),
+        };
+        let (line, line_color, mono) = self.claude_line(s);
+        let time = match s.state {
+            State::Working | State::WaitingPermission | State::WaitingQuestion => s.prompted_at().map(|at| clock(unix.saturating_sub(at))),
+            State::Done | State::Idle => None,
+        }
+        .unwrap_or_else(|| self.ago_text(unix, s.updated_at));
+        let small: Vec<String> = [(!s.model.is_empty()).then(|| model_name(&s.model)), s.context_percent().map(|pc| format!("{pc}%"))].into_iter().flatten().collect();
+        let gone = !waiting && s.state != State::Working;
+        // the island may answer this request: the command stands below, whole, with the buttons
+        let ask = s.ask.as_ref().filter(|_| s.answerable(unix));
+        let (line, line_color, mono) = match ask {
+            Some(_) if matches!(s.tool.as_str(), "Bash" | "PowerShell") => (self.tr("Wants to run a command"), p.dim, false),
+            Some(_) => (self.trf("Wants to use {name}", &[Arg::Named("name", &s.tool)]), p.dim, false),
+            None => (line, line_color, mono),
+        };
+
+        let row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(9.0 * k))
+            .child(ring::ring(s.state, faded, 32.0 * k, 2.0 * k, p.chip_off_bg, moving.filter(|_| !faded), ring::host_icon(s.host, 17.0 * k, p.dim)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0 * k))
+                            .child(div().min_w(px(0.0)).child(self.scroll_text(
+                                format!("claude-card-{}", s.id),
+                                s.name().to_string().into(),
+                                12.5,
+                                true,
+                                p.text,
+                                &self.active_font(),
+                                false,
+                                true,
+                                true,
+                                window,
+                                cx,
+                            )))
+                            .children((!tag.is_empty()).then(|| div().flex_none().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(tag))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0 * k))
+                            .text_color(rgb(line_color))
+                            .when(mono, |d| d.font_family(self.mono_font.clone()))
+                            .truncate()
+                            .child(line),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(1.0 * k))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0 * k))
+                            // a dot for news not looked at yet: it began to wait or has finished
+                            .children(self.claude_news(&s.id).then(|| div().size(px(5.0 * k)).rounded_full().bg(rgb(self.accent()))))
+                            .child(div().font_family(self.mono_font.clone()).text_size(px(10.5 * k)).text_color(rgb(if gone { p.dim } else { p.text })).child(time))
+                            // a session that is done or idle can be taken off the list: one that died says nothing
+                            .children(gone.then(|| {
+                                div()
+                                    .id(SharedString::from(format!("claude-card-x-{}", s.id)))
+                                    .cursor_pointer()
+                                    .child(Self::icon("icons/x.svg", 10.5 * k, p.dim))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        // the watcher sees the file go and sends the list without it
+                                        win::claude::forget(&forget);
+                                        cx.stop_propagation();
+                                    }))
+                            })),
+                    )
+                    .children((!small.is_empty()).then(|| div().text_size(px(10.0 * k)).text_color(rgb(p.dim)).child(small.join(" · ")))),
+            );
+
+        div()
+            .id(SharedString::from(format!("claude-card-{}", s.id)))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.0 * k))
+            .px(px(7.0 * k))
+            .py(px(6.0 * k))
+            .rounded_xl()
+            .cursor_pointer()
+            .bg(if waiting { rgba((AMBER << 8) | 0x26) } else { rgba(p.card) })
+            .hover(move |d| d.bg(rgba(p.hover)))
+            .when(faded, |d| d.opacity(0.55))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.claude_open(&open, cx);
+                cx.stop_propagation();
+            }))
+            .child(row)
+            .children(ask.map(|ask| self.claude_ask(s, ask, cx)))
+            .into_any_element()
+    }
+
+    /// The request of a card, where the island may answer it: what is asked, as it was written, and the buttons. A
+    /// command that does not fit the card is not allowed from it: the card then sends the user to the session's
+    /// window, where all of it can be read. To deny is safe either way.
+    fn claude_ask(&self, s: &Session, ask: &Ask, cx: &mut Context<Self>) -> AnyElement {
+        let k = self.layout.scale;
+        let p = self.pal;
+        let (lines, whole) = ask_lines(&s.target);
+        let mut code = div()
+            .flex()
+            .flex_col()
+            .rounded(px(7.0 * k))
+            .px(px(8.0 * k))
+            .py(px(5.0 * k))
+            .bg(rgba(0x00000048))
+            .font_family(self.mono_font.clone())
+            .text_size(px(11.0 * k))
+            .text_color(rgb(p.text));
+        for line in lines {
+            code = code.child(div().truncate().child(line.to_string()));
+        }
+        let note = |text: String| div().text_size(px(10.5 * k)).text_color(rgb(p.dim)).child(text);
+        let button = |what: &str, label: String, strong: bool, answer: Answer| {
+            let id = ask.id.clone();
+            div()
+                .id(SharedString::from(format!("claude-{what}-{}", s.id)))
+                .flex_none()
+                .px(px(10.0 * k))
+                .py(px(3.0 * k))
+                .rounded_lg()
+                .cursor_pointer()
+                .text_size(px(11.0 * k))
+                .bg(rgba(if strong { p.chip_on_bg } else { p.chip_off_bg }))
+                .text_color(rgb(if strong { p.chip_on_text } else { p.text }))
+                .child(label)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    send(&id, answer);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+        };
+        let mut buttons = div().flex().flex_row().items_center().gap(px(6.0 * k));
+        buttons = match sent(&ask.id) {
+            Some(Answer::Allow) => buttons.child(note(self.tr("Allowed"))),
+            Some(Answer::Deny) => buttons.child(note(self.tr("Denied"))),
+            None if whole => buttons.child(button("allow", self.tr("Allow"), true, Answer::Allow)).child(button("deny", self.tr("Deny"), false, Answer::Deny)),
+            None => buttons.child(button("deny", self.tr("Deny"), false, Answer::Deny)).child(note(self.tr("Open it to read all of the command"))),
+        };
+        div().flex().flex_col().gap(px(5.0 * k)).child(code).child(buttons).into_any_element()
+    }
+
+    /// A card's second line, its colour, and whether it is a command to be set in the fixed-width font.
+    fn claude_line(&self, s: &Session) -> (String, u32, bool) {
+        let dim = self.pal.dim;
+        let named = |key: &str, name: &str| self.trf(key, &[Arg::Named("name", name)]);
+        match s.state {
+            State::WaitingPermission => {
+                let what = s.target.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+                if what.is_empty() {
+                    (s.detail.clone(), AMBER, false)
+                } else if matches!(s.tool.as_str(), "Bash" | "PowerShell") {
+                    (what.to_string(), AMBER, true)
+                } else {
+                    (format!("{} {what}", s.tool), AMBER, true)
+                }
+            }
+            State::WaitingQuestion => (s.detail.clone(), AMBER, false),
+            State::Working => match s.activity() {
+                // before its first tool, and between two: the prompt it works on
+                Activity::Thinking if !s.detail.is_empty() => (s.detail.clone(), dim, false),
+                Activity::Thinking => (self.tr("Thinking"), dim, false),
+                Activity::Running(command) => (named("Running {name}", command), dim, false),
+                Activity::Editing(file) => (named("Editing {name}", file), dim, false),
+                Activity::Reading(file) => (named("Reading {name}", file), dim, false),
+                Activity::Searching => (self.tr("Searching"), dim, false),
+                Activity::Browsing => (self.tr("Browsing the web"), dim, false),
+                Activity::Using(tool) => (named("Using {name}", tool), dim, false),
+            },
+            State::Done => (s.detail.clone(), dim, false),
+            State::Idle => (self.tr("Nothing asked yet"), dim, false),
+        }
+    }
+}
