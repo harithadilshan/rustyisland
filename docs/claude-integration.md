@@ -17,7 +17,7 @@ where the new code has to be hooked in.
 | Part | State |
 | --- | --- |
 | Session model, state file format, ordering, ageing (`island-core`) | done |
-| Folder watcher | not yet |
+| Folder watcher: the island reads the state files and logs what changes | done |
 | Peek when a session starts to wait or finishes | not yet |
 | The closed island keeps showing a waiting session | not yet |
 | Session list | not yet |
@@ -29,6 +29,7 @@ where the new code has to be hooked in.
 | File | What it is |
 | --- | --- |
 | `crates/island-core/src/claude.rs` | The rules, without Windows in them: a session, reading its state file, the order of the list, what fades and what expires, what the user is told. Unit-tested. |
+| `crates/rustyisland/src/win/claude.rs` | The watcher: a thread that reads the folder when Windows reports a change in it, deletes what has expired, and sends the sessions to the views. |
 | `docs/claude-integration.md` | This file. |
 
 ## Upstream files the fork touches
@@ -39,6 +40,11 @@ are the only places where moving to a new upstream release can conflict.
 | File | Change | Why |
 | --- | --- | --- |
 | `crates/island-core/src/lib.rs` | one `pub mod claude;` line | makes the new module part of the crate |
+| `crates/rustyisland/src/win/mod.rs` | one `pub mod claude;` line | makes the watcher part of the crate |
+| `crates/rustyisland/src/win/mod.rs` | the `Claude` variant of `Event` | what the watcher sends to the views |
+| `crates/rustyisland/src/win/mod.rs` | one arm in `kept` | a view opened later (a monitor plugged in) gets the sessions too |
+| `crates/rustyisland/src/app.rs` | one `win::claude::spawn` call in `run` | starts the watcher beside upstream's |
+| `crates/rustyisland/src/app.rs` | one arm in `drain` | the `match` over `Event` has no catch-all arm, so a new variant needs one |
 
 ## The state files
 
@@ -111,7 +117,32 @@ notice. So the island goes by the time of the file:
 - **Deleted when it is from before you signed in to Windows.** Signing out ends every session, WSL's included. (The time
   since the boot would not do: a shutdown with fast startup keeps it running.)
 
-The island deletes the expired files itself, and temporary files that a killed hook left behind.
+The island deletes the expired files itself, and temporary files that a killed hook left behind. It reads the folder
+when Windows reports a change in it, and every 30 seconds besides, because a session fades and expires with nothing
+written.
+
+## Trying it by hand
+
+With the island running, write a state file the way a hook does (PowerShell):
+
+```powershell
+$dir = "$env:APPDATA\rustyisland\claude"
+'{"v":1,"session_id":"test-1","state":"waiting_permission","project":"demo","detail":"Bash: cargo test"}' |
+    Set-Content "$dir\test-1.tmp" -NoNewline
+Move-Item "$dir\test-1.tmp" "$dir\test-1.json" -Force
+```
+
+The island's log (`log.txt` in its data folder) gets a line for every session that comes, changes its state or goes,
+with the project and the start of the id, never with what the session asks or answers:
+
+```text
+claude: watching C:\Users\me\AppData\Roaming\rustyisland\claude (signed in at 1798697370)
+claude: demo (test-1) WaitingPermission
+claude: demo (test-1) gone
+```
+
+A file that is not read is named there once, with the reason (`claude: bad.json skipped: ...`). Delete the file to end
+the test session.
 
 ## Moving to a new upstream release
 
