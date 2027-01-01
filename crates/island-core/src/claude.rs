@@ -20,6 +20,11 @@ const MAX_ID: usize = 128;
 const MAX_NAME: usize = 64;
 const MAX_PATH: usize = 512;
 const MAX_DETAIL: usize = 240;
+const MAX_TITLE: usize = 80;
+/// A command that waits for permission is shown whole, so that nothing is allowed unread: this much of it is kept.
+const MAX_TARGET: usize = 2000;
+const MAX_OPTIONS: usize = 6;
+const MAX_ASK_ID: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,11 +48,44 @@ impl State {
     }
 }
 
+/// The program a session runs in: what its row shows as an icon, and whose window a click brings to the front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Host {
+    /// The hook could not tell, or it is a program this build has no name for.
+    #[default]
+    Unknown,
+    /// The extension of Visual Studio Code, or a terminal inside that editor.
+    VsCode,
+    Terminal,
+    /// The Claude desktop app.
+    Desktop,
+}
+
+impl Host {
+    fn named(name: &str) -> Host {
+        match name {
+            "vscode" => Host::VsCode,
+            "terminal" => Host::Terminal,
+            "desktop" => Host::Desktop,
+            _ => Host::Unknown,
+        }
+    }
+}
+
+/// A permission request the island itself may answer: the hook that wrote the file waits for the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// Names the request. The answer is a file called after it, so it holds letters, digits, `-` and `_` only.
+    pub id: String,
+    /// For how many seconds from the file's writing the hook waits. After that only the session's own window answers.
+    pub wait: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub id: String,
     pub state: State,
-    /// The project folder's name: what a row is called.
+    /// The project folder's name: what a row is called while the session has no title.
     pub project: String,
     /// The session's working directory, as the session itself sees it (`/home/me/app` in WSL, `C:\src\app` on Windows).
     pub cwd: String,
@@ -57,6 +95,24 @@ pub struct Session {
     pub source: String,
     /// When its file was last written, in Unix seconds.
     pub updated_at: u64,
+    pub host: Host,
+    /// Claude Code's own name for the session, once it has one.
+    pub title: String,
+    /// The model's id, as Claude Code names it (`claude-haiku-5-5`).
+    pub model: String,
+    /// The permission mode, as Claude Code names it (`default`, `acceptEdits`, `plan`, `auto`).
+    pub mode: String,
+    /// The tool at work, or the one that waits for permission.
+    pub tool: String,
+    /// What that tool works on: the command, the file, the pattern. Line breaks are kept, a command has its own.
+    pub target: String,
+    /// The answers a question offers.
+    pub options: Vec<String>,
+    /// Seconds from the prompt to the writing of the file.
+    pub elapsed: Option<u64>,
+    /// Tokens in the context window after the last answer, and the window's size.
+    pub context: Option<(u64, u64)>,
+    pub ask: Option<Ask>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -74,7 +130,8 @@ pub enum ParseError {
 /// reads, whoever wrote the file, so a WSL clock that has drifted cannot age a session.
 ///
 /// Only `v`, `session_id` and `state` are required. Fields this build does not know are ignored, so a newer hook may
-/// add some without a new protocol version.
+/// add some without a new protocol version. The fields added after the first build (`host` and below) are read with
+/// the same leniency: one of them with a value of another kind counts as left out, and the session is still shown.
 pub fn parse(text: &str, updated_at: u64) -> Result<Session, ParseError> {
     #[derive(Deserialize)]
     struct Version {
@@ -92,6 +149,8 @@ pub fn parse(text: &str, updated_at: u64) -> Result<Session, ParseError> {
         detail: String,
         #[serde(default)]
         source: String,
+        #[serde(flatten)]
+        more: serde_json::Map<String, serde_json::Value>,
     }
     // Windows tools put a byte order mark in front of a file written by hand.
     let text = text.trim_start_matches('\u{feff}');
@@ -111,6 +170,13 @@ pub fn parse(text: &str, updated_at: u64) -> Result<Session, ParseError> {
     if project.is_empty() {
         project = one_line(folder_name(&cwd), MAX_NAME);
     }
+    let text = |key: &str| f.more.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let number = |key: &str| f.more.get(key).and_then(|v| v.as_u64());
+    let options = f.more.get("options").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default();
+    let ask_id = text("ask");
+    let ask_named = !ask_id.is_empty()
+        && ask_id.len() <= MAX_ASK_ID
+        && ask_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     Ok(Session {
         id,
         state: f.state,
@@ -119,6 +185,24 @@ pub fn parse(text: &str, updated_at: u64) -> Result<Session, ParseError> {
         detail: one_line(&f.detail, MAX_DETAIL),
         source: one_line(&f.source, MAX_NAME),
         updated_at,
+        host: Host::named(text("host")),
+        title: one_line(text("title"), MAX_TITLE),
+        model: one_line(text("model"), MAX_NAME),
+        mode: one_line(text("mode"), MAX_NAME),
+        tool: one_line(text("tool"), MAX_NAME),
+        target: block(text("target"), MAX_TARGET),
+        options: options
+            .iter()
+            .filter_map(|o| o.as_str())
+            .map(|o| one_line(o, MAX_NAME))
+            .filter(|o| !o.is_empty())
+            .take(MAX_OPTIONS)
+            .collect(),
+        elapsed: number("elapsed"),
+        context: number("context_used").zip(number("context_size")).filter(|(_, size)| *size > 0),
+        // only a request that waits can be answered, and only while its id can name a file
+        ask: (f.state == State::WaitingPermission && ask_named)
+            .then(|| Ask { id: ask_id.to_string(), wait: number("ask_wait").unwrap_or(0) }),
     })
 }
 
@@ -147,7 +231,115 @@ fn one_line(text: &str, max: usize) -> String {
     cut
 }
 
+/// `text` with its line breaks kept and at most `max` characters: a command is shown as it was written. Other control
+/// characters become spaces, the end of a line loses its spaces, and what does not fit ends in an ellipsis.
+fn block(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for line in text.replace("\r\n", "\n").split(['\n', '\r']) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let line: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        out.push_str(line.trim_end());
+    }
+    let out = out.trim_matches('\n');
+    if out.chars().count() <= max {
+        return out.to_string();
+    }
+    let mut cut: String = out.chars().take(max.saturating_sub(1)).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
+}
+
+/// What a session that works is doing, from the tool it last started. The view puts it into words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity<'a> {
+    /// No tool yet: it reads the prompt or writes its answer.
+    Thinking,
+    /// A command, by its first line.
+    Running(&'a str),
+    /// A file, by its name.
+    Editing(&'a str),
+    Reading(&'a str),
+    Searching,
+    Browsing,
+    /// Any other tool, by its name (an MCP tool by its server's).
+    Using(&'a str),
+}
+
+/// A model's id as people say it: "Haiku 5.5" for `claude-haiku-5-5`, "Sonnet 3.5" for `claude-3-5-sonnet-20241022`.
+/// An id of another make comes back as it is.
+pub fn model_name(id: &str) -> String {
+    let id = id.trim();
+    let capitalized = |word: &str| format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
+    let Some(at) = id.rfind("claude-") else {
+        // a family's name alone is how Claude Code lets a model be chosen ("haiku")
+        let family = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphabetic());
+        return if family { capitalized(id) } else { id.to_string() };
+    };
+    // a provider's prefix stood in front (`us.anthropic.claude-…`); a note may stand behind (`[1m]`, `:0`)
+    let core = &id[at + "claude-".len()..];
+    let core = core.split(['[', '@', ':']).next().unwrap_or(core);
+    let mut family = "";
+    let mut numbers = Vec::new();
+    for part in core.split('-') {
+        let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        if digits && part.len() <= 2 {
+            numbers.push(part);
+        } else if !digits && family.is_empty() && !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphabetic()) && part != "latest" {
+            family = part;
+        }
+        // anything else is a date or a note
+    }
+    if family.is_empty() {
+        return id.to_string();
+    }
+    let mut name = capitalized(family);
+    if !numbers.is_empty() {
+        name.push(' ');
+        name.push_str(&numbers.join("."));
+    }
+    name
+}
+
 impl Session {
+    /// What its row is called: the session's title, or its project while it has none.
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() { &self.project } else { &self.title }
+    }
+
+    /// When the prompt it works on was sent, in Unix seconds by the clock that stamped the file. A hook's own clock is
+    /// never compared with the island's: the hook says how long ago, and the file's time says from when.
+    pub fn prompted_at(&self) -> Option<u64> {
+        self.elapsed.map(|elapsed| self.updated_at.saturating_sub(elapsed))
+    }
+
+    /// How full the context window is, in percent.
+    pub fn context_percent(&self) -> Option<u8> {
+        self.context.map(|(used, size)| (used.saturating_mul(100) / size.max(1)).min(100) as u8)
+    }
+
+    /// Whether the island can still answer the permission request itself: the hook that waits for the answer gives up
+    /// after the time it named.
+    pub fn answerable(&self, now: u64) -> bool {
+        self.ask.as_ref().is_some_and(|ask| self.age(now) < ask.wait)
+    }
+
+    pub fn activity(&self) -> Activity<'_> {
+        let first_line = self.target.lines().next().unwrap_or("").trim();
+        let file = folder_name(first_line);
+        match self.tool.as_str() {
+            "" => Activity::Thinking,
+            "Bash" | "PowerShell" => Activity::Running(first_line),
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Activity::Editing(file),
+            "Read" | "NotebookRead" => Activity::Reading(file),
+            "Grep" | "Glob" | "LS" | "ToolSearch" => Activity::Searching,
+            "WebFetch" | "WebSearch" => Activity::Browsing,
+            tool => Activity::Using(tool.strip_prefix("mcp__").and_then(|rest| rest.split("__").next()).unwrap_or(tool)),
+        }
+    }
+
     /// Seconds since its file was last written.
     pub fn age(&self, now: u64) -> u64 {
         now.saturating_sub(self.updated_at)
@@ -271,7 +463,148 @@ mod tests {
             detail: String::new(),
             source: "wsl:Ubuntu".into(),
             updated_at,
+            host: Host::Unknown,
+            title: String::new(),
+            model: String::new(),
+            mode: String::new(),
+            tool: String::new(),
+            target: String::new(),
+            options: Vec::new(),
+            elapsed: None,
+            context: None,
+            ask: None,
         }
+    }
+
+    #[test]
+    fn what_a_later_hook_adds_is_read() {
+        let text = r#"{
+            "v": 1,
+            "session_id": "a",
+            "state": "waiting_permission",
+            "cwd": "/home/me/src/api-server",
+            "detail": "Bash: npm run migrate",
+            "source": "wsl:Ubuntu",
+            "host": "vscode",
+            "title": "Fix login redirect",
+            "model": "claude-haiku-5-5",
+            "mode": "default",
+            "tool": "Bash",
+            "target": "npm run migrate -- \\\n  --env staging",
+            "elapsed": 192,
+            "context_used": 410000,
+            "context_size": 1000000,
+            "ask": "k3Jx_9-a",
+            "ask_wait": 3600
+        }"#;
+        let got = parse(text, 5000).unwrap();
+        assert_eq!(got.host, Host::VsCode);
+        assert_eq!(got.title, "Fix login redirect");
+        assert_eq!(got.name(), "Fix login redirect");
+        assert_eq!((got.model.as_str(), got.mode.as_str(), got.tool.as_str()), ("claude-haiku-5-5", "default", "Bash"));
+        assert_eq!(got.target, "npm run migrate -- \\\n  --env staging");
+        assert_eq!(got.elapsed, Some(192));
+        assert_eq!(got.prompted_at(), Some(4808));
+        assert_eq!(got.context, Some((410_000, 1_000_000)));
+        assert_eq!(got.context_percent(), Some(41));
+        assert_eq!(got.ask, Some(Ask { id: "k3Jx_9-a".into(), wait: 3600 }));
+
+        let question = r#"{"v":1,"session_id":"a","state":"waiting_question","options":["Red","Blue",7,"  "]}"#;
+        assert_eq!(parse(question, 0).unwrap().options, ["Red", "Blue"]);
+        for (name, host) in [("terminal", Host::Terminal), ("desktop", Host::Desktop), ("emacs", Host::Unknown), ("", Host::Unknown)] {
+            let text = format!(r#"{{"v":1,"session_id":"a","state":"idle","host":"{name}"}}"#);
+            assert_eq!(parse(&text, 0).unwrap().host, host);
+        }
+    }
+
+    #[test]
+    fn a_session_without_the_later_fields_is_the_one_it_was() {
+        let got = parse(r#"{"v":1,"session_id":"a","state":"working","project":"api-server"}"#, 9).unwrap();
+        assert_eq!(got, Session { project: "api-server".into(), source: String::new(), ..s("a", State::Working, 9) });
+        assert_eq!(got.name(), "api-server");
+        assert_eq!((got.prompted_at(), got.context_percent(), got.answerable(9)), (None, None, false));
+        assert_eq!(got.activity(), Activity::Thinking);
+    }
+
+    #[test]
+    fn a_later_field_of_another_kind_counts_as_left_out() {
+        let text = r#"{"v":1,"session_id":"a","state":"waiting_permission","host":7,"title":["x"],"tool":null,
+            "target":{"command":"ls"},"options":"Red","elapsed":"12","context_used":-5,"context_size":1000,"ask":5,"ask_wait":"long"}"#;
+        let got = parse(text, 9).unwrap();
+        assert_eq!(got, Session { project: String::new(), source: String::new(), ..s("a", State::WaitingPermission, 9) });
+        // a window of no size is no window
+        let text = r#"{"v":1,"session_id":"a","state":"done","context_used":10,"context_size":0}"#;
+        assert_eq!(parse(text, 0).unwrap().context, None);
+    }
+
+    #[test]
+    fn a_request_is_answered_only_where_its_id_can_name_a_file() {
+        let ask = |state: &str, id: &str| {
+            let text = serde_json::json!({"v": 1, "session_id": "a", "state": state, "ask": id, "ask_wait": 60}).to_string();
+            parse(&text, 100).unwrap()
+        };
+        assert!(ask("waiting_permission", "AbC-123_x").ask.is_some());
+        for id in ["", "..", "../x", "a/b", r"a\b", "a.json", "a b", "é", &"x".repeat(65)] {
+            assert_eq!(ask("waiting_permission", id).ask, None, "{id}");
+        }
+        // nothing waits: nothing to answer
+        assert_eq!(ask("working", "AbC").ask, None);
+        assert_eq!(ask("waiting_question", "AbC").ask, None);
+        // the hook waits for a minute from the writing of the file, and no longer
+        let waits = ask("waiting_permission", "AbC");
+        assert!(waits.answerable(100) && waits.answerable(159));
+        assert!(!waits.answerable(160));
+        let unnamed = serde_json::json!({"v": 1, "session_id": "a", "state": "waiting_permission", "ask": "AbC"}).to_string();
+        assert!(!parse(&unnamed, 100).unwrap().answerable(100));
+    }
+
+    #[test]
+    fn a_command_keeps_its_lines() {
+        let target = |text: &str| {
+            let file = serde_json::json!({"v": 1, "session_id": "a", "state": "waiting_permission", "target": text}).to_string();
+            parse(&file, 0).unwrap().target
+        };
+        assert_eq!(target("git add -A &&   \r\n\tgit commit -m x\u{7}\n\n"), "git add -A &&\n git commit -m x");
+        assert_eq!(target("one\rtwo"), "one\ntwo");
+        let long = target(&"word ".repeat(1000));
+        assert_eq!(long.chars().count(), MAX_TARGET);
+        assert!(long.ends_with("word…"), "{}", &long[long.len() - 20..]);
+    }
+
+    #[test]
+    fn a_model_is_called_as_people_say_it() {
+        for (id, name) in [
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-opus-4-1-20250805", "Opus 4.1"),
+            ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
+            ("claude-sonnet-4-5[1m]", "Sonnet 4.5"),
+            ("us.anthropic.claude-opus-5-6-v1:0", "Opus 5.6"),
+            ("claude-opus-5", "Opus 5"),
+            ("claude-sonnet-latest", "Sonnet"),
+            ("haiku", "Haiku"),
+        ] {
+            assert_eq!(model_name(id), name, "{id}");
+        }
+        // an id of another make is shown as it is
+        for id in ["gpt-4o", "1234", "claude-20250101", ""] {
+            assert_eq!(model_name(id), id);
+        }
+    }
+
+    #[test]
+    fn what_a_session_does_is_told_from_its_tool() {
+        let doing = |tool: &str, target: &str| Session { tool: tool.into(), target: target.into(), ..s("a", State::Working, 0) };
+        assert_eq!(doing("", "").activity(), Activity::Thinking);
+        assert_eq!(doing("Bash", "cargo test -p island-core\n# all of it").activity(), Activity::Running("cargo test -p island-core"));
+        assert_eq!(doing("PowerShell", "Get-Date").activity(), Activity::Running("Get-Date"));
+        assert_eq!(doing("Edit", "/home/me/app/src/export.ts").activity(), Activity::Editing("export.ts"));
+        assert_eq!(doing("Write", r"C:\src\app\notes.md").activity(), Activity::Editing("notes.md"));
+        assert_eq!(doing("Read", "src/lib.rs").activity(), Activity::Reading("lib.rs"));
+        assert_eq!(doing("Grep", "fn main").activity(), Activity::Searching);
+        assert_eq!(doing("WebFetch", "https://example.com").activity(), Activity::Browsing);
+        assert_eq!(doing("Agent", "look around").activity(), Activity::Using("Agent"));
+        assert_eq!(doing("mcp__github__create_issue", "").activity(), Activity::Using("github"));
     }
 
     fn ids(list: &[Session]) -> Vec<&str> {
