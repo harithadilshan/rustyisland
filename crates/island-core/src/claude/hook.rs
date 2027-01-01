@@ -108,11 +108,27 @@ fn first(text: &str) -> String {
 }
 
 /// Whether a prompt is one of Claude Code's own and not the user's: the result of a background task and the like come
-/// in as prompts too, and begin with a tag in small letters (`<task-notification>`).
+/// in as prompts too, and begin with a tag in small letters, with or without attributes (`<task-notification>`,
+/// `<agent-message from="...">`). What the user pasted or has open in the editor comes in a tag as well, but in one
+/// with an underscore (`<pasted_content id="...">`): that is the user's prompt.
 fn own_notice(prompt: &str) -> bool {
-    let Some(rest) = prompt.trim_start().strip_prefix('<') else { return false };
-    let name = rest.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-').count();
-    name > 0 && rest[name..].starts_with('>')
+    let Some(tag) = prompt.trim_start().strip_prefix('<') else { return false };
+    let name = tag.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-').count();
+    let mut rest = &tag[name..];
+    while name > 0 {
+        let next = rest.trim_start();
+        if next.starts_with('>') {
+            return true;
+        }
+        // only a whole attribute, name="value", may stand before the end of the tag
+        let key = next.bytes().take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')).count();
+        let named = next.len() < rest.len() && next.starts_with(|c: char| c.is_ascii_lowercase());
+        match next[key..].strip_prefix("=\"").and_then(|value| value.split_once('"')) {
+            Some((_, after)) if named => rest = after,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// What a tool at work is told by: the first line of what it works on that says something.
@@ -272,13 +288,13 @@ pub fn step(event: &Event, around: &Around<'_>) -> Step {
             next.calls.clear();
         }
         "UserPromptSubmit" => {
-            // What Claude Code puts in by itself starts a turn as the user's words do, but it is not what the session
-            // was asked: the line of the last real prompt stays.
+            // What Claude Code puts in by itself comes in the middle of a turn or starts one, but it is not what the
+            // session was asked: the line of the last real prompt stays, and the time still counts from that prompt.
             let prompt = event.text("prompt");
             if !own_notice(prompt) {
                 next.prompt = first(prompt);
+                next.prompted = Some(around.now);
             }
-            next.prompted = Some(around.now);
             next.work();
         }
         "PermissionRequest" => {
@@ -401,6 +417,11 @@ pub fn step(event: &Event, around: &Around<'_>) -> Step {
     }
     if next.state.is_empty() {
         return Step::Keep;
+    }
+    if next.state == "working" {
+        // At work with no prompt known (the hook or the file came later than it did): counted from here. Without a
+        // time the island would count from the file's last writing, and start again with every tool.
+        next.prompted.get_or_insert(around.now);
     }
 
     let text = |value: &str| Value::String(value.to_string());
@@ -696,17 +717,55 @@ mod tests {
         // as the first thing in a session: a turn, with nothing that was asked
         let s = run.after(prompt("<task-notification>\n<task-id>x</task-id>\n<status>completed</status>"));
         assert_eq!((s.state, s.detail.as_str(), s.elapsed), (State::Working, "", Some(0)));
-        run.step(prompt("Fix the login"));
+        run.now += 30;
+        assert_eq!(run.after(prompt("Fix the login")).elapsed, Some(0));
         run.now += 40;
         run.step(bash("PreToolUse", "ls", "t1"));
         run.now += 5;
         let s = run.after(prompt("  <system-reminder>\nA background task has ended."));
-        // the turn's clock starts anew and no tool is at work yet; the line is still what the user asked
-        assert_eq!((s.state, s.detail.as_str(), s.elapsed, s.tool.as_str()), (State::Working, "Fix the login", Some(0), ""));
-        // the user's own words, with whatever they hold
-        for (text, line) in [("Fix <b>this</b>", "Fix <b>this</b>"), ("<3 it", "<3 it"), ("<Task> do it", "<Task> do it"), ("< a >", "< a >")] {
-            assert_eq!(run.after(prompt(text)).detail, line, "{text}");
+        // no tool is at work yet; the line is still what the user asked, and the time counts from there
+        assert_eq!((s.state, s.detail.as_str(), s.elapsed, s.tool.as_str()), (State::Working, "Fix the login", Some(45), ""));
+        // a message of an agent, whose tag says who sent it: in the middle of the turn, and long after its end
+        let message = "<agent-message from=\"ade94eb40d061a313\">\nThe search is done.\n</agent-message>";
+        run.now += 5;
+        let s = run.after(prompt(message));
+        assert_eq!((s.state, s.detail.as_str(), s.elapsed), (State::Working, "Fix the login", Some(50)));
+        run.step(ev("Stop"));
+        run.now += 4000;
+        let s = run.after(prompt(message));
+        assert_eq!((s.state, s.detail.as_str(), s.elapsed), (State::Working, "Fix the login", Some(4050)));
+        // an interrupted turn is over: what comes then is counted by itself
+        run.step(ev("Interrupt"));
+        run.now += 5;
+        assert_eq!(run.after(prompt(message)).elapsed, Some(0));
+        // the user's own words, with whatever they hold, start the time anew
+        for line in [
+            "Fix <b>this</b>",
+            "<3 it",
+            "<Task> do it",
+            "< a >",
+            "<3 and x > y",
+            "<a b > c",
+            "<a x=\"1\"y=\"2\"> c",
+            "<a x=\"1> c",
+            "<pasted_content id=\"1\">",
+            "<ide_selection>",
+        ] {
+            run.now += 7;
+            let s = run.after(prompt(line));
+            assert_eq!((s.detail.as_str(), s.elapsed), (line, Some(0)));
         }
+        for tag in ["<a-b c=\"1\" d-e=\"x > y\" >", "<a\n b=\"\">"] {
+            assert!(own_notice(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn work_whose_prompt_was_not_seen_is_counted_from_its_first_tool() {
+        let mut run = Run::new();
+        assert_eq!(run.after(bash("PreToolUse", "ls", "t1")).elapsed, Some(0));
+        run.now += 20;
+        assert_eq!(run.after(bash("PreToolUse", "make", "t2")).elapsed, Some(20));
     }
 
     #[test]

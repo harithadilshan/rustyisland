@@ -187,11 +187,12 @@ IFS=. read -r now _ </proc/uptime
 case $old_at in '' | *[!0-9]*) old_at=0 ;; esac
 case $seq in '' | *[!0-9]*) seq=0 ;; esac
 case $turn in *[!0-9]*) turn= ;; esac
-case $event in
-UserPromptSubmit) turn=$now ;;
-# a session that has just started, or was interrupted, is in no turn
-SessionStart | Interrupt) turn= ;;
-esac
+# A session that has just started, or was interrupted, is in no turn. The user's prompt starts one; whether a prompt is
+# the user's is found out below, with jq.
+case $event in SessionStart | Interrupt) turn= ;; esac
+# At work with no prompt known (the hook came later than it did): counted from here. Without a time the island would
+# count from the file's last writing, and start again with every tool.
+[ "$state" != working ] || [ -n "$turn" ] || turn=$now
 elapsed=
 [ -z "$turn" ] || elapsed=$((now - turn))
 ask=
@@ -309,11 +310,13 @@ else
     session_file=/dev/null
     [ -n "$about" ] && [ -f "$about" ] && [ -r "$about" ] && session_file=$about
     # Claude Code also submits prompts of its own, the result of a background task for one, and those start with a tag
-    # like <task-notification>. Such a turn is a turn like any other, but it is not what the user asked for: the session
-    # goes on being described by the last prompt that was.
-    # Seven lines: the tool call in words, the detail of the new state, a waiting command's letters and digits, whether
-    # a finished batch held the call that waits, the model, the context, the file. The session's file is read as text:
-    # one that is half written must not cost the write.
+    # like <task-notification> or <agent-message from="...">. They come in the middle of a turn or start one, but they
+    # are not what the user asked for: the session goes on being described by the last prompt that was, and the time goes
+    # on counting from it. What the user pasted or has open in the editor comes in a tag with an underscore
+    # (<pasted_content id="...">): that is the user's prompt.
+    # Eight lines: the tool call in words, the detail of the new state, a waiting command's letters and digits, whether
+    # a finished batch held the call that waits, the model, the context, whether this is a prompt of the user's, the
+    # file. The session's file is read as text: one that is half written must not cost the write.
     out=$(event_json | jq -r \
         --arg state "$state" \
         --arg source "${WSL_DISTRO_NAME:+wsl:$WSL_DISTRO_NAME}" \
@@ -335,7 +338,10 @@ else
             | sub("^[>*` -]+"; "") | gsub("\\*\\*|`"; "");
         def tool: what as $what | (.tool_name // "") + (if $what != "" then ": " + $what else "" end);
         (tool | line) as $tool
-        | (if .hook_event_name == "UserPromptSubmit" and (.prompt // "" | tostring | test("\\A\\s*<[a-z0-9-]+>") | not) then (.prompt // "" | tostring | first)
+        | (.hook_event_name == "UserPromptSubmit" and (.prompt // "" | tostring
+            | test("\\A\\s*<[a-z0-9-]+(\\s+[a-z][a-z0-9_-]*=\"[^\"]*\")*\\s*>") | not)) as $asked
+        | (if $asked then "0" else $elapsed end) as $elapsed
+        | (if $asked then (.prompt // "" | tostring | first)
            elif $state == "working" then $prompt
            elif $state == "waiting_permission" then $tool
            elif $state == "waiting_question" then (.tool_input.questions[0].question // "" | tostring)
@@ -365,7 +371,7 @@ else
                | if $used != "" and ($size | type) == "number" and $size > 0 then "\($used) \($size)" else "" end
            else $context end) as $context
         | ($context | split(" ") | map(tonumber? // empty)) as $counted
-        | $tool, $detail, $key, $in_batch, $model, $context,
+        | $tool, $detail, $key, $in_batch, $model, $context, (if $asked then "yes" else "no" end),
           ({v: 1, session_id, state: $state, project: ($cwd | sub("/+$"; "") | split("/") | last // ""), cwd: $cwd,
             detail: $detail, source: (if $source != "" then $source else "linux" end)}
            + (if $host != "" then {host: $host} else {} end)
@@ -390,6 +396,8 @@ else
     model=${out%%"$nl"*}
     out=${out#*"$nl"}
     context=${out%%"$nl"*}
+    out=${out#*"$nl"}
+    [ "${out%%"$nl"*}" != yes ] || turn=$now
     json=${out#*"$nl"}
     [ -n "$json" ] || exit 0
     # Something has finished or was refused, but not the call that waits.
@@ -455,7 +463,9 @@ settle_file() {
     IFS=. read -r now _ </proc/uptime
     [ -z "$turn" ] || elapsed=$((now - turn))
     if [ "$1" = waiting ]; then
-        next=$(printf '%s' "$json" | jq -c 'del(.ask, .ask_wait)' 2>/dev/null) || return 1
+        # the time as it is now: the island counts back from the file's writing
+        next=$(printf '%s' "$json" | jq -c --arg elapsed "$elapsed" 'del(.ask, .ask_wait)
+            | if $elapsed != "" then .elapsed = ($elapsed | tonumber) else . end' 2>/dev/null) || return 1
     else
         next=$(at_work "$json" "$1") || return 1
     fi
