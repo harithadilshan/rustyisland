@@ -7,13 +7,29 @@ Everything else is upstream's (<https://github.com/Cheyckit/rustyisland>), and t
 onto each new upstream release again: the integration lives in files of its own, and upstream's files are changed only
 where the new code has to be hooked in.
 
-## Branches
+## Branches and tags
+
+Two branches, and a tag for each upstream release the fork has stood on:
 
 - `main` mirrors upstream and never gets the fork's commits.
-- `claude-integration` is `main` plus the fork's commits: the fork on the latest upstream release.
-- `claude-integration-<version>` keeps the fork as it was on an earlier upstream release
-  (`claude-integration-1.0.5`). Such a branch is made when a newer release comes, just before `claude-integration` is
-  put onto it, and is not changed after that.
+- `claude-integration` is `main` plus the fork's commits: the fork on the latest upstream release. All work happens
+  here.
+- `claude-v<version>` is a tag: the fork as it was on that upstream release (`claude-v1.0.5`). It is made when a newer
+  release comes, just before `claude-integration` is put onto it. `git tag -l "claude-v*"` lists them.
+
+What keeps this free of trouble:
+
+- The fork's tags start with `claude-v`, never with `v` alone. `v1.0.5` is upstream's name for upstream's own commit,
+  and a pushed tag that starts with `v` sets off upstream's release workflow (`.github/workflows/release.yml`).
+- A pushed tag is not moved. A fix to a version that has its tag gets a tag of its own with one more number
+  (`claude-v1.0.6.1`).
+- Tags are pushed one by one, by name. `git push --tags` would send upstream's `v` tags along.
+- No branch is kept for an old version. To change one, start a branch from its tag
+  (`git switch -c fix-1.0.5 claude-v1.0.5`), tag the result, and delete the branch again.
+- GitHub's "Sync fork" button is for `main` only. On `claude-integration` it would merge upstream in, or discard the
+  fork's commits.
+- After a rebase git refuses a plain push of `claude-integration` and suggests `git pull`. Do not pull: it would bring
+  the old commits back in beside the new ones. This is the one place for `git push --force-with-lease`.
 
 ## What is built
 
@@ -787,8 +803,8 @@ the check, and neither was going back to upstream's build.
 
 ```powershell
 git fetch upstream --tags
-git branch claude-integration-1.0.5 claude-integration   # the fork as it is, named after the release it stands on
-git push origin claude-integration-1.0.5
+git tag -a claude-v1.0.6 claude-integration -m "The fork on upstream 1.0.6"   # the release the fork stands on now
+git push origin claude-v1.0.6
 git switch main
 git merge --ff-only upstream/main
 git push origin main
@@ -796,9 +812,10 @@ git switch claude-integration
 git rebase main
 ```
 
-The second and third line keep the fork as it was on the older release, under a name of its own; take the number of
-the release it stands on. `git rebase` then writes the fork's commits anew on top of the new release, so nothing of
-the old line is lost when `claude-integration` is pushed over it at the end.
+The second and third line keep the fork as it was on the older release; take the number of the release it stands on,
+which is the `version` in `Cargo.toml`. `git rebase` then writes the fork's commits anew on top of the new release, so
+nothing of the old line is lost when `claude-integration` is pushed over it at the end. `git rebase --abort` gives up
+half way and puts the branch back as it was.
 
 A conflict can only come up in the commits that touch upstream's files (the table above). Those commits are small and
 hold nothing but the hook-in lines: take upstream's side of the file, put the marked lines back in, and continue the
