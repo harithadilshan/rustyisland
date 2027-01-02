@@ -819,7 +819,9 @@ half way and puts the branch back as it was.
 
 A conflict can only come up in the commits that touch upstream's files (the table above). Those commits are small and
 hold nothing but the hook-in lines: take upstream's side of the file, put the marked lines back in, and continue the
-rebase. From 1.0.5 to 1.0.6 there was one, in the Settings tab's row of tabs, which upstream had rebuilt. A release
+rebase. From 1.0.5 to 1.0.6 there was one, in the Settings tab's row of tabs, which upstream had rebuilt. From 1.0.6 to
+1.0.7 there was one, in `poll`, where upstream now goes back to a default tab: the fork's call stands after upstream's
+lines, or the default tab would win over the fork's when the island opens from a session's card. A release
 can also take away the room the fork's own parts stood in, as that one did for the two switches; that is then a
 change to the fork's own files, in a commit of its own on top. Then check the result the way upstream's CI does:
 
