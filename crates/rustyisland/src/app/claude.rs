@@ -91,8 +91,10 @@ impl IslandView {
             self.island.close();
             self.peek.retarget(now, 0.0, Spring::SNAP);
         }
-        // The closed island says that a session waits. Opened, it shows which one and what it asks: on the fork's tab.
+        // The closed island says that a session waits. Opened, it shows which one and what it asks: on the fork's tab,
+        // and not on upstream's default tab, which an island that has just closed is about to go back to.
         if alerts.iter().any(|s| s.state.waiting()) && self.island.mode() != Mode::Open {
+            self.pending_default_tab = false;
             self.island.select_tab(Tab::Claude);
         }
         // One view tells all of them, with a notification that every monitor's island peeks. With the popups switched
@@ -122,7 +124,7 @@ impl IslandView {
             .rounded_md()
             .cursor_pointer()
             .bg(rgba(if on { p.chip_on_bg } else { p.chip_off_bg }))
-            .opacity(if on { 1.0 } else { 0.55 })
+            .opacity(if on { 1.0 } else { 0.45 })
             .child(ring::mark(12.5 * k, if on { p.chip_on_text } else { p.dim }))
             .on_click(cx.listener(|this, _, _, cx| this.claude_switch(cx, |s| s.sessions = !s.sessions)))
     }
